@@ -6,7 +6,8 @@ use super::settings::SENDING_ENABLED;
 use super::*;
 use crate::mail::Compose;
 use crate::widgets::{
-    Tone, banner, chip, disabled, ghost_button, icon, icon_button, muted_text, primary_button,
+    Tone, banner, chip, disabled, ghost_button, icon, kbd_on_accent, muted_text, nav_button,
+    overlay_shadow, small_primary_button_with,
 };
 use brief_mail::ComposeDraft;
 use gpui_kit::component::input::{Textarea, TextareaState};
@@ -140,21 +141,27 @@ impl Shell {
             .collect();
         let row = |label: &'static str, content: AnyElement| {
             div()
+                .min_h(px(36.0))
                 .flex()
                 .items_center()
                 .gap_3()
                 .px_4()
-                .py(px(2.0))
                 .border_b_1()
-                .border_color(rgb(palette.divider))
-                .child(div().w(px(56.0)).child(muted_text(label)))
+                .border_color(rgb(palette.border))
+                .text_size(px(13.0))
+                .child(div().w(px(52.0)).flex_shrink_0().child(muted_text(label)))
                 .child(div().flex_1().min_w_0().child(content))
         };
-        let send = primary_button("compose-send", "Send").child(icon(
-            "icons/send.svg",
-            14.0,
-            palette.accent_foreground,
-        ));
+        let send = small_primary_button_with(
+            "compose-send",
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .child(icon("icons/send.svg", 14.0, palette.accent_foreground))
+                .child("Send")
+                .child(kbd_on_accent("Ctrl Enter")),
+        );
 
         div()
             .id("compose")
@@ -165,41 +172,46 @@ impl Shell {
             })
             .absolute()
             .right(px(24.0))
-            .bottom_0()
-            .w(px(580.0))
+            .bottom(px(20.0))
+            .w(px(520.0))
             .h(px(520.0))
             .flex()
             .flex_col()
-            .rounded_t(px(14.0))
+            .rounded(px(12.0))
             .overflow_hidden()
-            .bg(rgb(palette.background))
+            .bg(rgb(palette.surface))
             .border_1()
             .border_color(rgb(palette.border))
-            .shadow_lg()
+            .shadow(overlay_shadow())
             .child(
                 div()
                     .h(px(40.0))
-                    .px_4()
+                    .pl_4()
+                    .pr_2()
                     .flex()
                     .items_center()
                     .flex_shrink_0()
-                    .bg(rgb(palette.sidebar))
-                    .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child(
-                        if draft.subject.trim().is_empty() {
-                            "New message".to_owned()
-                        } else {
-                            draft.subject.clone()
-                        },
-                    ))
+                    .bg(rgb(palette.hover))
                     .child(
-                        icon_button("compose-close", "icons/x.svg").on_click(context.listener(
-                            |app, _, window, context| {
-                                app.mail.compose = None;
-                                app.focus.focus(window, context);
-                                context.notify();
-                            },
-                        )),
-                    ),
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(if draft.subject.trim().is_empty() {
+                                "New message".to_owned()
+                            } else {
+                                draft.subject.clone()
+                            }),
+                    )
+                    .child(nav_button("compose-close", "icons/x.svg", 14.0).on_click(
+                        context.listener(|app, _, window, context| {
+                            app.mail.compose = None;
+                            app.focus.focus(window, context);
+                            context.notify();
+                        }),
+                    )),
             )
             .child(row(
                 "From",
@@ -284,24 +296,21 @@ impl Shell {
             })
             .child(
                 div()
-                    .h(px(52.0))
-                    .px_4()
+                    .h(px(48.0))
+                    .px_3()
                     .flex()
                     .items_center()
-                    .gap_3()
+                    .gap_2()
                     .flex_shrink_0()
                     .border_t_1()
-                    .border_color(rgb(palette.divider))
-                    .child(if can_send {
-                        send.on_click(context.listener(|app, _, _, context| {
-                            if let Some(compose) = &mut app.mail.compose {
-                                compose.notice = Some("Sending is not implemented yet.".into());
-                            }
-                            context.notify();
-                        }))
-                    } else {
-                        disabled(send)
+                    .border_color(rgb(palette.border))
+                    .when(draft.to.is_empty(), |element| {
+                        element.child(chip("Add a recipient"))
                     })
+                    .when_some(compose.notice.clone(), |element, notice| {
+                        element.child(muted_text(notice))
+                    })
+                    .child(div().flex_1())
                     .child(
                         ghost_button("compose-discard", "Discard").on_click(context.listener(
                             |app, _, window, context| {
@@ -311,12 +320,15 @@ impl Shell {
                             },
                         )),
                     )
-                    .child(div().flex_1())
-                    .when(draft.to.is_empty(), |element| {
-                        element.child(chip("Add a recipient"))
-                    })
-                    .when_some(compose.notice.clone(), |element, notice| {
-                        element.child(muted_text(notice))
+                    .child(if can_send {
+                        send.on_click(context.listener(|app, _, _, context| {
+                            if let Some(compose) = &mut app.mail.compose {
+                                compose.notice = Some("Sending is not implemented yet.".into());
+                            }
+                            context.notify();
+                        }))
+                    } else {
+                        disabled(send)
                     }),
             )
             .into_any_element()

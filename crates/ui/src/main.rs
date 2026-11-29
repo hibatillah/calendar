@@ -4,6 +4,7 @@ extern crate gpui_kit as gpui;
 mod app;
 mod brand;
 mod demo;
+mod fonts;
 mod mail;
 mod platform;
 mod service;
@@ -31,7 +32,8 @@ struct Request {
 
 impl Request {
     /// `--agenda`, `--settings[=page]`, `--mail`, `--first-run` and, for reviewing screens without
-    /// a Google account, `--demo` and `--demo=reconnect`. Unknown arguments are ignored.
+    /// a Google account, `--demo`, `--demo=reconnect` and `--demo=empty` (with `--mail-open` or `--mail-compose` to
+    /// start on an open message or the compose panel). Unknown arguments are ignored.
     fn from_arguments(arguments: impl Iterator<Item = String>) -> Self {
         let mut request = Self::default();
         for argument in arguments {
@@ -39,8 +41,20 @@ impl Request {
                 "--agenda" => request.agenda = true,
                 "--settings" => request.launch.settings = Some("general".into()),
                 "--mail" => request.launch.module = Module::Mail,
+                "--mail-open" => {
+                    request.launch.module = Module::Mail;
+                    request.launch.mail_open = true;
+                }
+                "--mail-compose" => {
+                    request.launch.module = Module::Mail;
+                    request.launch.mail_compose = true;
+                }
                 "--first-run" => request.launch.first_run = true,
                 "--demo" => request.launch.demo = true,
+                "--demo=empty" => {
+                    request.launch.demo = true;
+                    request.launch.empty = true;
+                }
                 "--demo=reconnect" => {
                     request.launch.demo = true;
                     request.launch.reconnect = true;
@@ -98,11 +112,14 @@ fn main() {
         .with_assets(brand::Assets)
         .run(move |context| {
             gpui_kit::init(context);
+            fonts::register(context);
             let preferences = Preferences::load_from_data_directory();
             theme::apply(app::prefers_dark(&preferences, context), context);
             let mut initial = service::Model::default();
             if demo {
-                let variant = if request.launch.reconnect {
+                let variant = if request.launch.empty {
+                    demo::Variant::Empty
+                } else if request.launch.reconnect {
                     demo::Variant::Reconnect
                 } else {
                     demo::Variant::Healthy
@@ -281,6 +298,10 @@ mod tests {
             Some("google")
         );
         assert_eq!(request(&["--mail"]).launch.module, Module::Mail);
+        let open = request(&["--mail-open"]).launch;
+        assert!(open.mail_open && !open.mail_compose && open.module == Module::Mail);
+        let compose = request(&["--mail-compose"]).launch;
+        assert!(compose.mail_compose && !compose.mail_open && compose.module == Module::Mail);
         assert!(request(&["--first-run"]).launch.first_run);
         assert_eq!(request(&["--unknown"]), Request::default());
     }

@@ -1,5 +1,5 @@
 use super::*;
-use crate::widgets::{checkbox, icon, muted_text};
+use crate::widgets::{CheckState, checkbox_state, icon};
 
 impl Shell {
     /// The Calendar sidebar: shell top row, month picker, calendars grouped by account.
@@ -21,15 +21,17 @@ impl Shell {
             .child(
                 div()
                     .h(px(34.0))
-                    .px_4()
+                    .px(px(20.0))
                     .flex()
                     .items_center()
                     .flex_shrink_0()
-                    .child(muted_text(if self.syncing {
+                    .text_size(px(12.0))
+                    .text_color(rgb(palette.muted))
+                    .child(if self.syncing {
                         "Syncing…"
                     } else {
                         "Up to date"
-                    })),
+                    }),
             )
     }
 
@@ -50,11 +52,12 @@ impl Shell {
         };
 
         div()
-            .px_2()
+            .px(px(12.0))
             .child(
                 div()
                     .h(px(32.0))
-                    .px_2()
+                    .mt(px(8.0))
+                    .pl(px(6.0))
                     .flex()
                     .items_center()
                     .child(
@@ -64,15 +67,17 @@ impl Shell {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(self.date.format("%B %Y").to_string()),
                     )
-                    .child(icon_button("month-prev", "icons/chevron-up.svg").on_click(
-                        context.listener(|app, _, _, context| {
-                            app.date = app.date.with_day(1).unwrap() - Duration::days(1);
-                            app.horizontal_fraction = 0.0;
-                            context.notify();
-                        }),
-                    ))
                     .child(
-                        icon_button("month-next", "icons/chevron-down.svg").on_click(
+                        nav_button("month-prev", "icons/chevron-up.svg", 12.0).on_click(
+                            context.listener(|app, _, _, context| {
+                                app.date = app.date.with_day(1).unwrap() - Duration::days(1);
+                                app.horizontal_fraction = 0.0;
+                                context.notify();
+                            }),
+                        ),
+                    )
+                    .child(
+                        nav_button("month-next", "icons/chevron-down.svg", 12.0).on_click(
                             context.listener(|app, _, _, context| {
                                 app.date = (app.date.with_day(1).unwrap() + Duration::days(32))
                                     .with_day(1)
@@ -86,12 +91,14 @@ impl Shell {
             .child(
                 div()
                     .flex()
-                    .mb_1()
+                    .mt(px(4.0))
                     .children(weekdays.into_iter().map(|day| {
                         div()
-                            .w(px(32.0))
+                            .flex_1()
+                            .h(px(22.0))
                             .text_center()
-                            .text_size(px(10.0))
+                            .line_height(px(22.0))
+                            .text_size(px(11.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(palette.muted))
                             .child(day)
@@ -101,11 +108,12 @@ impl Shell {
                 div()
                     .flex()
                     .h(px(28.0))
+                    .mt(px(2.0))
                     .children(dates.iter().enumerate().map(|(column, date)| {
                         let date = *date;
                         div()
                             .id(("month-day", row * 7 + column))
-                            .w(px(32.0))
+                            .flex_1()
                             .h(px(28.0))
                             .flex()
                             .items_center()
@@ -118,20 +126,23 @@ impl Shell {
                             })
                             .when(
                                 !self.date_visible(date - Duration::days(1)) || column == 0,
-                                |element| element.rounded_l_md(),
+                                |element| element.rounded_l(px(8.0)),
                             )
                             .when(
                                 !self.date_visible(date + Duration::days(1)) || column == 6,
-                                |element| element.rounded_r_md(),
+                                |element| element.rounded_r(px(8.0)),
                             )
                             .text_color(rgb(if date.month() == self.date.month() {
                                 palette.foreground
                             } else {
                                 palette.muted
                             }))
+                            .when(date.month() != self.date.month(), |element| {
+                                element.font_weight(FontWeight::MEDIUM)
+                            })
                             .when(date == today, |element| {
                                 element
-                                    .rounded_md()
+                                    .rounded(px(8.0))
                                     .bg(rgb(palette.accent))
                                     .text_color(rgb(palette.accent_foreground))
                             })
@@ -153,8 +164,7 @@ impl Shell {
 
         div()
             .id("account-calendars")
-            .mt_3()
-            .px_2()
+            .px(px(12.0))
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
@@ -166,13 +176,21 @@ impl Shell {
                     .map(|account| {
                         let account_id = account.account_id.clone();
                         let color = account.color();
-                        let visible = account
+                        let shown = account
                             .calendars
                             .iter()
-                            .any(|calendar| !self.hidden_calendars.contains(&calendar.key));
+                            .filter(|calendar| !self.hidden_calendars.contains(&calendar.key))
+                            .count();
+                        let state = if shown == 0 {
+                            CheckState::Off
+                        } else if shown == account.calendars.len() {
+                            CheckState::On
+                        } else {
+                            CheckState::Mixed
+                        };
                         div()
-                            .mt_2()
-                            .pt_2()
+                            .mt(px(12.0))
+                            .pt(px(8.0))
                             .border_t_1()
                             .border_color(rgb(palette.divider))
                             .child(
@@ -183,20 +201,20 @@ impl Shell {
                                         context.stop_propagation()
                                     })
                                     .h(px(30.0))
-                                    .px_2()
+                                    .px(px(6.0))
                                     .flex()
                                     .items_center()
-                                    .gap_2()
+                                    .gap(px(10.0))
                                     .rounded(px(8.0))
                                     .cursor_pointer()
-                                    .hover(|style| style.bg(rgb(palette.hover)))
-                                    .child(checkbox(color, visible))
+                                    .hover(|style| style.bg(rgb(palette.sidebar_accent)))
+                                    .child(checkbox_state(color, state))
                                     .child(
                                         div()
                                             .flex_1()
                                             .min_w_0()
                                             .truncate()
-                                            .text_size(px(12.0))
+                                            .text_size(px(13.0))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .child(account.email.clone()),
                                     )

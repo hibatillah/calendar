@@ -4,7 +4,11 @@
 use super::chrome::{CONTROLS_WIDTH, TOP_ROW};
 use super::preferences::MailDensity;
 use super::*;
-use crate::widgets::{Tone, banner, chip, ghost_button, icon, muted_text, primary_button, tile};
+use crate::widgets::{
+    Tone, accent_subtle, account_chip, banner, banner_with, chip, empty_state, icon,
+    icon_button_tinted, kbd_on_accent, muted_text, primary_button, primary_button_with,
+    small_primary_button, tile,
+};
 use brief_mail::{
     Block, Folder, MessageBody, MessageSummary, Scope, Span, received_label, sender_tile,
 };
@@ -53,7 +57,7 @@ impl Shell {
         &self,
         id: SharedString,
         icon_path: &'static str,
-        dot: Option<u32>,
+        account_mark: Option<(u32, char)>,
         label: String,
         count: usize,
         scope: Scope,
@@ -69,46 +73,32 @@ impl Shell {
                 context.stop_propagation()
             })
             .cursor_pointer()
-            .h(px(32.0))
+            .h(px(30.0))
             .px_2()
             .flex()
             .items_center()
-            .gap_2()
+            .gap(px(9.0))
             .rounded(px(8.0))
             .text_size(px(13.0))
             .when(selected, |element| {
                 element
                     .bg(rgb(palette.sidebar_accent))
-                    .font_weight(FontWeight::MEDIUM)
+                    .font_weight(FontWeight::SEMIBOLD)
             })
             .hover(|style| style.bg(rgb(palette.sidebar_accent)))
-            .child(match dot {
-                Some(color) => div()
-                    .size(px(16.0))
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(div().size(px(9.0)).rounded_full().bg(rgb(color)))
+            .child(match account_mark {
+                Some((color, letter)) => tile(color, letter.to_string(), 18.0)
+                    .text_size(px(10.5))
                     .into_any_element(),
-                None => icon(
-                    icon_path,
-                    15.0,
-                    if selected {
-                        palette.foreground
-                    } else {
-                        palette.muted
-                    },
-                )
-                .into_any_element(),
+                None => icon(icon_path, 15.0, palette.muted).into_any_element(),
             })
             .child(div().flex_1().min_w_0().truncate().child(label))
             .when(count > 0, |element| {
                 element.child(
                     div()
-                        .text_size(px(11.0))
+                        .text_size(px(12.0))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(palette.muted))
+                        .text_color(rgb(palette.foreground))
                         .child(count.to_string()),
                 )
             })
@@ -119,7 +109,7 @@ impl Shell {
             }))
     }
 
-    /// The Mail sidebar: shell top row, Compose, All inboxes, one inbox per account, folders.
+    /// The Mail sidebar: shell top row, New message, All inboxes, one inbox per account, folders.
     pub(super) fn mail_sidebar(&self, context: &mut Context<Self>) -> Div {
         let palette = p();
         let active: Vec<_> = self
@@ -128,6 +118,13 @@ impl Shell {
             .iter()
             .filter(|account| account.active)
             .collect();
+        let (status_icon, status_text) = if self.demo {
+            ("icons/info.svg", "Sample data")
+        } else if self.mail.status().is_some() {
+            ("icons/triangle-alert.svg", "Not syncing")
+        } else {
+            ("icons/check.svg", "Up to date")
+        };
 
         div()
             .w(px(SIDEBAR))
@@ -140,17 +137,28 @@ impl Shell {
             .border_color(rgb(palette.border_sidebar))
             .child(self.shell_top(context))
             .child(
-                div().px_3().pb_2().child(
-                    primary_button("mail-compose", "New message")
-                        .w_full()
-                        .child(icon(
-                            "icons/square-pen.svg",
-                            14.0,
-                            palette.accent_foreground,
-                        ))
-                        .on_click(context.listener(|app, _, window, context| {
-                            app.open_compose(None, window, context)
-                        })),
+                div().px_2().pb(px(8.0)).child(
+                    primary_button_with(
+                        "mail-compose",
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(icon(
+                                "icons/square-pen.svg",
+                                15.0,
+                                palette.accent_foreground,
+                            ))
+                            .child(div().flex_1().child("New message"))
+                            .child(kbd_on_accent("C")),
+                    )
+                    .w_full()
+                    .justify_start()
+                    .px(px(12.0))
+                    .on_click(context.listener(|app, _, window, context| {
+                        app.open_compose(None, window, context)
+                    })),
                 ),
             )
             .child(
@@ -172,14 +180,25 @@ impl Shell {
                         Scope::AllInboxes,
                         context,
                     ))
+                    .child(
+                        div()
+                            .px_2()
+                            .pt(px(12.0))
+                            .pb(px(4.0))
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(palette.muted))
+                            .child("Inboxes"),
+                    )
                     .children(active.iter().map(|account| {
                         let scope = Scope::Inbox {
                             account_id: account.account_id.clone(),
                         };
+                        let letter = account_letter(&account.email);
                         self.scope_row(
                             SharedString::from(format!("scope-{}", account.account_id)),
                             "icons/inbox.svg",
-                            Some(account.color),
+                            Some((account.color, letter)),
                             account.email.clone(),
                             self.mail.unread_in(&scope),
                             scope,
@@ -219,18 +238,19 @@ impl Shell {
             )
             .child(
                 div()
-                    .h(px(34.0))
-                    .px_4()
+                    .h(px(36.0))
+                    .mx_2()
+                    .px_2()
                     .flex()
                     .items_center()
+                    .gap(px(6.0))
                     .flex_shrink_0()
-                    .child(muted_text(if self.demo {
-                        "Sample data"
-                    } else if self.mail.status().is_some() {
-                        "Not syncing"
-                    } else {
-                        "Up to date"
-                    })),
+                    .border_t_1()
+                    .border_color(rgb(palette.divider))
+                    .text_size(px(12.0))
+                    .text_color(rgb(palette.muted))
+                    .child(icon(status_icon, 13.0, palette.muted))
+                    .child(status_text),
             )
     }
 
@@ -247,10 +267,10 @@ impl Shell {
             .flex()
             .items_center()
             .gap_2()
-            .pl_4()
+            .pl(px(12.0))
             .pr(px(CONTROLS_WIDTH))
             .child(
-                div().w(px(320.0)).child(
+                div().w(px(LIST_WIDTH - 24.0)).child(
                     Input::new(&self.mail.search)
                         .prefix(icon("icons/search.svg", 14.0, palette.muted))
                         .cleanable(true),
@@ -285,23 +305,28 @@ impl Shell {
                     .collect::<Vec<_>>()
                     .join(", ");
                 element.child(
-                    div().px_4().pb_2().flex_shrink_0().child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_3()
-                            .child(div().flex_1().child(banner(
-                                Tone::Danger,
-                                "icons/triangle-alert.svg",
-                                format!(
-                                    "Reconnect Google for {names}. Showing the last saved mail."
-                                ),
-                            )))
-                            .child(ghost_button("mail-reconnect", "Reconnect").on_click(
+                    div().mx_4().mb_1().flex_shrink_0().child(
+                        banner_with(
+                            Tone::Danger,
+                            "icons/triangle-alert.svg",
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .gap_x_1()
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(format!("Reconnect Google for {names}.")),
+                                )
+                                .child("Showing the last saved mail."),
+                        )
+                        .child(
+                            small_primary_button("mail-reconnect", "Reconnect").on_click(
                                 context.listener(|app, _, window, context| {
                                     app.open_settings("accounts", window, context)
                                 }),
-                            )),
+                            ),
+                        ),
                     ),
                 )
             })
@@ -310,7 +335,6 @@ impl Shell {
 
     /// No account has Mail turned on: say what to do, not just that the list is empty.
     fn mail_no_accounts(&self, context: &mut Context<Self>) -> Div {
-        let palette = p();
         let have_accounts = !self.snapshot.accounts.is_empty();
         let (title, text, action, page) = if have_accounts {
             (
@@ -334,15 +358,9 @@ impl Shell {
             .flex_col()
             .items_center()
             .justify_center()
-            .gap_3()
-            .child(icon("icons/mail.svg", 36.0, palette.muted))
-            .child(
-                div()
-                    .text_size(px(16.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(title),
-            )
-            .child(div().max_w(px(380.0)).text_center().child(muted_text(text)))
+            .gap_4()
+            .pb(px(48.0))
+            .child(empty_state("icons/mail.svg", title, Some(text.into())))
             .child(primary_button("mail-setup", action).on_click(
                 context.listener(move |app, _, window, context| {
                     app.open_settings(page, window, context)
@@ -365,25 +383,43 @@ impl Shell {
         let merged = matches!(self.mail.scope, Scope::AllInboxes | Scope::Starred);
 
         let empty = rows.is_empty().then(|| {
-            let message = if let Some(status) = self.mail.status() {
-                status.to_owned()
+            let (icon_path, title, detail) = if let Some(status) = self.mail.status() {
+                (
+                    "icons/mail.svg",
+                    "Nothing to show yet",
+                    Some(status.to_owned()),
+                )
             } else if !query.trim().is_empty() {
-                format!("No mail matches \"{}\".", query.trim())
+                (
+                    "icons/search.svg",
+                    "No results",
+                    Some(format!("No mail matches \"{}\".", query.trim())),
+                )
             } else {
                 match &self.mail.scope {
-                    Scope::Folder(folder) => format!("{} is empty.", folder.label()),
-                    Scope::Starred => "No starred messages.".to_owned(),
-                    _ => "Nothing in the Inbox.".to_owned(),
+                    Scope::Folder(folder) => (
+                        "icons/inbox.svg",
+                        "Nothing here",
+                        Some(format!("{} is empty.", folder.label())),
+                    ),
+                    Scope::Starred => (
+                        "icons/star.svg",
+                        "No starred messages",
+                        Some("Star a message to find it here.".to_owned()),
+                    ),
+                    _ => (
+                        "icons/mail-check.svg",
+                        "All caught up",
+                        Some("Nothing in the Inbox.".to_owned()),
+                    ),
                 }
             };
             div()
-                .p_6()
+                .px_4()
+                .py(px(48.0))
                 .flex()
-                .flex_col()
-                .items_center()
-                .gap_2()
-                .child(icon("icons/inbox.svg", 28.0, palette.muted))
-                .child(div().text_center().child(muted_text(message)))
+                .justify_center()
+                .child(empty_state(icon_path, title, detail.map(Into::into)))
         });
 
         div()
@@ -396,17 +432,18 @@ impl Shell {
             .border_color(rgb(palette.border))
             .child(
                 div()
-                    .h(px(36.0))
+                    .h(px(40.0))
                     .px_4()
                     .flex()
                     .items_center()
+                    .gap_2()
                     .flex_shrink_0()
-                    .border_b_1()
-                    .border_color(rgb(palette.divider))
                     .child(
                         div()
                             .flex_1()
-                            .text_size(px(13.0))
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(15.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(match &self.mail.scope {
                                 Scope::AllInboxes => "All inboxes".to_owned(),
@@ -427,6 +464,11 @@ impl Shell {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .px(px(8.0))
+                    .pb(px(8.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.0))
                     .when_some(empty, |element, empty| element.child(empty))
                     .children(rows.into_iter().map(|message| {
                         self.message_row(
@@ -440,6 +482,8 @@ impl Shell {
             )
     }
 
+    /// One list row: unread dot, sender tile, then sender and time, subject and labels, and (in
+    /// the comfortable density) the snippet.
     fn message_row(
         &self,
         message: &MessageSummary,
@@ -456,6 +500,11 @@ impl Shell {
             .mail
             .account(&message.account_id)
             .map(|account| account.color);
+        let unread_weight = if message.unread {
+            FontWeight::SEMIBOLD
+        } else {
+            FontWeight::NORMAL
+        };
 
         div()
             .id(SharedString::from(format!("mail-{}", message.message_key)))
@@ -465,15 +514,30 @@ impl Shell {
             })
             .cursor_pointer()
             .w_full()
-            .px_3()
-            .py(px(if comfortable { 10.0 } else { 7.0 }))
+            .flex_shrink_0()
+            .pl(px(8.0))
+            .pr(px(10.0))
+            .py(px(if comfortable { 9.0 } else { 7.0 }))
             .flex()
-            .gap_3()
-            .border_b_1()
-            .border_color(rgb(palette.divider))
-            .when(selected, |element| element.bg(rgb(palette.sidebar_accent)))
-            .hover(|style| style.bg(rgb(palette.hover)))
-            .child(tile(sender.color, sender.letter.to_string(), 32.0))
+            .items_start()
+            .gap(px(8.0))
+            .rounded(px(8.0))
+            .when(selected, |element| element.bg(accent_subtle()))
+            .when(!selected, |element| {
+                element.hover(|style| style.bg(rgb(palette.hover)))
+            })
+            .child(
+                div()
+                    .w(px(6.0))
+                    .h(px(26.0))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .when(message.unread, |element| {
+                        element.child(div().size(px(6.0)).rounded_full().bg(rgb(palette.accent)))
+                    }),
+            )
+            .child(tile(sender.color, sender.letter.to_string(), 26.0))
             .child(
                 div()
                     .flex_1()
@@ -491,12 +555,8 @@ impl Shell {
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .text_size(px(13.0))
-                                    .font_weight(if message.unread {
-                                        FontWeight::BOLD
-                                    } else {
-                                        FontWeight::NORMAL
-                                    })
+                                    .text_size(px(13.5))
+                                    .font_weight(unread_weight)
                                     .child(message.from_name.clone()),
                             )
                             .when(show_account, |element| {
@@ -505,14 +565,14 @@ impl Shell {
                                 })
                             })
                             .when(message.has_attachments, |element| {
-                                element.child(icon("icons/paperclip.svg", 12.0, palette.muted))
+                                element.child(icon("icons/paperclip.svg", 13.0, palette.muted))
                             })
                             .when(message.starred, |element| {
-                                element.child(icon("icons/star.svg", 12.0, crate::theme::SUNLIGHT))
+                                element.child(icon("icons/star.svg", 13.0, crate::theme::SUNLIGHT))
                             })
                             .child(
                                 div()
-                                    .text_size(px(11.0))
+                                    .text_size(px(12.0))
                                     .text_color(rgb(palette.muted))
                                     .child(received_label(
                                         message.received_at,
@@ -523,31 +583,27 @@ impl Shell {
                     )
                     .child(
                         div()
-                            .truncate()
-                            .text_size(px(12.0))
-                            .font_weight(if message.unread {
-                                FontWeight::SEMIBOLD
-                            } else {
-                                FontWeight::NORMAL
-                            })
-                            .child(message.subject.clone()),
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(13.0))
+                                    .font_weight(unread_weight)
+                                    .child(message.subject.clone()),
+                            )
+                            .children(message.labels.iter().map(|label| chip(label.clone()))),
                     )
                     .when(comfortable, |element| {
                         element.child(
                             div()
                                 .truncate()
-                                .text_size(px(12.0))
+                                .text_size(px(12.5))
                                 .text_color(rgb(palette.muted))
                                 .child(message.snippet.clone()),
-                        )
-                    })
-                    .when(!message.labels.is_empty(), |element| {
-                        element.child(
-                            div()
-                                .mt_1()
-                                .flex()
-                                .gap_1()
-                                .children(message.labels.iter().map(|label| chip(label.clone()))),
                         )
                     }),
             )
@@ -558,15 +614,16 @@ impl Shell {
             }))
     }
 
-    /// One reader toolbar button.
+    /// One reader toolbar button; `tint` colours the glyph for a toggled state.
     fn reader_action(
         &self,
         id: &'static str,
         path: &'static str,
+        tint: u32,
         context: &mut Context<Self>,
         action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> Stateful<Div> {
-        crate::widgets::icon_button(id, path)
+        icon_button_tinted(id, path, tint)
             .on_click(context.listener(move |app, _, window, context| action(app, window, context)))
     }
 
@@ -578,9 +635,12 @@ impl Shell {
             return frame
                 .items_center()
                 .justify_center()
-                .gap_2()
-                .child(icon("icons/mail-open.svg", 32.0, palette.muted))
-                .child(muted_text("Select a message to read it"));
+                .pb(px(48.0))
+                .child(empty_state(
+                    "icons/mail-open.svg",
+                    "No message selected",
+                    Some("Choose a message in the list to read it.".into()),
+                ));
         };
         let message = message.clone();
         let account = self.mail.account(&message.account_id).cloned();
@@ -599,109 +659,185 @@ impl Shell {
                 _ => None,
             })
             .collect();
+        let separator = || {
+            div()
+                .w(px(1.0))
+                .h(px(18.0))
+                .mx(px(6.0))
+                .bg(rgb(palette.border))
+        };
         frame
             .child(
                 div()
-                    .h(px(40.0))
-                    .px_4()
+                    .h(px(44.0))
+                    .pl(px(17.0))
+                    .pr_3()
                     .flex()
                     .items_center()
-                    .gap_1()
+                    .gap(px(2.0))
                     .flex_shrink_0()
-                    .border_b_1()
-                    .border_color(rgb(palette.divider))
-                    .child(self.reader_action("mail-reply", "icons/reply.svg", context, |app, window, context| {
-                        app.compose_reply(false, window, context)
-                    }))
-                    .child(self.reader_action("mail-reply-all", "icons/reply-all.svg", context, |app, window, context| {
-                        app.compose_reply(true, window, context)
-                    }))
-                    .child(self.reader_action("mail-forward", "icons/forward.svg", context, |app, window, context| {
-                        app.compose_forward(window, context)
-                    }))
-                    .child(div().w(px(1.0)).h(px(18.0)).mx_1().bg(rgb(palette.divider)))
-                    .child(self.reader_action("mail-archive", "icons/archive.svg", context, |app, _, context| {
-                        app.mail_archive(context)
-                    }))
-                    .child(self.reader_action("mail-trash", "icons/trash.svg", context, |app, _, context| {
-                        app.mail_trash(context)
-                    }))
-                    .child(self.reader_action("mail-unread", "icons/mail.svg", context, |app, _, context| {
-                        app.mail_mark_unread(context)
-                    }))
-                    .child(div().flex_1())
+                    .child(self.reader_action(
+                        "mail-archive",
+                        "icons/archive.svg",
+                        palette.muted,
+                        context,
+                        |app, _, context| app.mail_archive(context),
+                    ))
+                    .child(self.reader_action(
+                        "mail-trash",
+                        "icons/trash.svg",
+                        palette.muted,
+                        context,
+                        |app, _, context| app.mail_trash(context),
+                    ))
+                    .child(self.reader_action(
+                        "mail-unread",
+                        "icons/mail.svg",
+                        palette.muted,
+                        context,
+                        |app, _, context| app.mail_mark_unread(context),
+                    ))
                     .child(self.reader_action(
                         "mail-star",
                         "icons/star.svg",
+                        if message.starred {
+                            crate::theme::SUNLIGHT
+                        } else {
+                            palette.muted
+                        },
                         context,
                         |app, _, context| app.mail_toggle_star(context),
-                    )
-                    .when(message.starred, |element| element.bg(rgb(palette.sidebar_accent)))),
+                    ))
+                    .child(separator())
+                    .child(self.reader_action(
+                        "mail-reply",
+                        "icons/reply.svg",
+                        palette.muted,
+                        context,
+                        |app, window, context| app.compose_reply(false, window, context),
+                    ))
+                    .child(self.reader_action(
+                        "mail-reply-all",
+                        "icons/reply-all.svg",
+                        palette.muted,
+                        context,
+                        |app, window, context| app.compose_reply(true, window, context),
+                    ))
+                    .child(self.reader_action(
+                        "mail-forward",
+                        "icons/forward.svg",
+                        palette.muted,
+                        context,
+                        |app, window, context| app.compose_forward(window, context),
+                    )),
             )
+            .when(body.has_blocked_images(), |element| {
+                element.child(div().px_6().pb_2().flex_shrink_0().child(banner(
+                    Tone::Info,
+                    "icons/image-off.svg",
+                    "Remote images are blocked, so senders can't see when you open mail.",
+                )))
+            })
             .child(
                 div()
                     .id("mail-reader")
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .px_8()
-                    .py_5()
+                    .px_6()
+                    .pt(px(12.0))
+                    .pb_5()
                     .flex()
                     .flex_col()
-                    .gap_4()
+                    .gap(px(14.0))
                     .child(
                         div()
-                            .text_size(px(20.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(message.subject.clone()),
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_size(px(19.0))
+                                    .line_height(relative(1.3))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(message.subject.clone()),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .when_some(account, |element, account| {
+                                        element.child(account_chip(account.color, account.email))
+                                    })
+                                    .children(
+                                        message.labels.iter().map(|label| chip(label.clone())),
+                                    ),
+                            ),
                     )
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap_3()
-                            .child(tile(sender.color, sender.letter.to_string(), 36.0).rounded_full())
+                            .gap(px(10.0))
+                            .child(
+                                tile(sender.color, sender.letter.to_string(), 30.0).rounded_full(),
+                            )
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
                                     .child(
                                         div()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child(format!("{} <{}>", message.from_name, message.from_address)),
+                                            .flex()
+                                            .items_baseline()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .child(message.from_name.clone()),
+                                            )
+                                            .child(
+                                                div()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .text_size(px(12.5))
+                                                    .text_color(rgb(palette.muted))
+                                                    .child(message.from_address.clone()),
+                                            ),
                                     )
-                                    .child(muted_text(format!(
-                                        "To {}{}",
-                                        body.to,
-                                        if body.cc.is_empty() { String::new() } else { format!(" · Cc {}", body.cc) }
-                                    ))),
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_size(px(12.5))
+                                            .text_color(rgb(palette.muted))
+                                            .child(format!(
+                                                "to {}{}",
+                                                body.to,
+                                                if body.cc.is_empty() {
+                                                    String::new()
+                                                } else {
+                                                    format!(" · Cc {}", body.cc)
+                                                }
+                                            )),
+                                    ),
                             )
                             .child(
                                 div()
-                                    .flex()
-                                    .flex_col()
-                                    .items_end()
-                                    .child(muted_text(local.format("%a, %b %-d, %H:%M").to_string()))
-                                    .when_some(account, |element, account| {
-                                        element.child(
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .gap_1()
-                                                .child(div().size(px(7.0)).rounded_full().bg(rgb(account.color)))
-                                                .child(muted_text(account.email)),
-                                        )
-                                    }),
+                                    .flex_shrink_0()
+                                    .text_size(px(12.5))
+                                    .text_color(rgb(palette.muted))
+                                    .child(local.format("%a, %b %-d, %H:%M").to_string()),
                             ),
                     )
-                    .when(body.has_blocked_images(), |element| {
-                        element.child(banner(
-                            Tone::Info,
-                            "icons/image-off.svg",
-                            "Remote images are blocked, so the sender cannot see when you open this message.",
-                        ))
-                    })
-                    .children(body.blocks.iter().map(render_block))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(12.0))
+                            .children(body.blocks.iter().map(render_block)),
+                    )
                     .when(!links.is_empty(), |element| {
                         element.child(
                             div()
@@ -715,30 +851,53 @@ impl Shell {
                         )
                     })
                     .when(!body.attachments.is_empty(), |element| {
-                        element.child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .gap_2()
-                                .children(body.attachments.iter().map(|attachment| {
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .px_3()
-                                        .py_2()
-                                        .rounded(px(10.0))
-                                        .border_1()
-                                        .border_color(rgb(palette.border))
-                                        .child(icon("icons/paperclip.svg", 14.0, palette.muted))
-                                        .child(div().text_size(px(12.0)).child(attachment.name.clone()))
-                                        .child(muted_text(format!(
-                                            "{} · {}",
-                                            attachment.kind,
-                                            size_label(attachment.size_bytes)
-                                        )))
-                                })),
-                        )
+                        element.child(div().flex().flex_wrap().gap(px(10.0)).children(
+                            body.attachments.iter().map(|attachment| {
+                                div()
+                                    .w(px(300.0))
+                                    .max_w_full()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(10.0))
+                                    .py_2()
+                                    .pl(px(10.0))
+                                    .pr(px(14.0))
+                                    .rounded(px(10.0))
+                                    .border_1()
+                                    .border_color(rgb(palette.border))
+                                    .bg(rgb(palette.surface))
+                                    .child(
+                                        div()
+                                            .size(px(32.0))
+                                            .flex_shrink_0()
+                                            .rounded(px(7.0))
+                                            .bg(rgb(palette.hover))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .child(icon("icons/file.svg", 16.0, palette.muted)),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex()
+                                            .flex_col()
+                                            .child(
+                                                div()
+                                                    .truncate()
+                                                    .text_size(px(13.0))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .child(attachment.name.clone()),
+                                            )
+                                            .child(muted_text(format!(
+                                                "{} · {}",
+                                                attachment.kind,
+                                                size_label(attachment.size_bytes)
+                                            ))),
+                                    )
+                            }),
+                        ))
                     })
                     .child(div().h(px(8.0))),
             )
@@ -824,6 +983,17 @@ impl Shell {
     }
 }
 
+/// First letter of the address's domain (`work.example.com` gives W), which tells two accounts of
+/// one person apart where the local part is the same.
+fn account_letter(email: &str) -> char {
+    let domain = email.rsplit_once('@').map_or(email, |(_, domain)| domain);
+
+    domain
+        .chars()
+        .next()
+        .map_or('?', |letter| letter.to_ascii_uppercase())
+}
+
 fn size_label(bytes: u64) -> String {
     if bytes >= 1_000_000 {
         format!("{:.1} MB", bytes as f64 / 1_000_000.0)
@@ -850,7 +1020,7 @@ fn render_block(block: &Block) -> AnyElement {
                     Span::Bold(value) => {
                         text.push_str(value);
                         Some(HighlightStyle {
-                            font_weight: Some(FontWeight::BOLD),
+                            font_weight: Some(FontWeight::SEMIBOLD),
                             ..Default::default()
                         })
                     }
@@ -864,6 +1034,7 @@ fn render_block(block: &Block) -> AnyElement {
                     Span::Link { text: value, .. } => {
                         text.push_str(value);
                         Some(HighlightStyle {
+                            color: Some(rgb(palette.accent).into()),
                             underline: Some(UnderlineStyle {
                                 thickness: px(1.0),
                                 color: None,
@@ -879,7 +1050,7 @@ fn render_block(block: &Block) -> AnyElement {
             }
             div()
                 .text_size(px(14.0))
-                .line_height(px(22.0))
+                .line_height(px(23.0))
                 .child(StyledText::new(text).with_highlights(highlights))
                 .into_any_element()
         }
@@ -905,16 +1076,30 @@ fn render_block(block: &Block) -> AnyElement {
             .child(text.clone())
             .into_any_element(),
         Block::BlockedImage => div()
-            .h(px(64.0))
+            .h(px(96.0))
             .flex()
             .items_center()
             .justify_center()
             .gap_2()
-            .rounded(px(10.0))
+            .rounded(px(8.0))
             .border_1()
-            .border_color(rgb(palette.border))
+            .border_dashed()
+            .border_color(rgb(palette.input))
             .child(icon("icons/image-off.svg", 16.0, palette.muted))
-            .child(muted_text("Image not loaded"))
+            .child(muted_text("Remote image not loaded"))
             .into_any_element(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::account_letter;
+
+    #[test]
+    fn account_letter_uses_the_domain_so_one_persons_accounts_differ() {
+        assert_eq!(account_letter("habib@work.example.com"), 'W');
+        assert_eq!(account_letter("habib@example.com"), 'E');
+        assert_eq!(account_letter("no-at-sign"), 'N');
+        assert_eq!(account_letter(""), '?');
     }
 }

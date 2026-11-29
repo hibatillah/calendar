@@ -22,7 +22,7 @@ fn set_text(
 }
 
 #[gpui::test]
-fn editing_a_day_persists_and_shades_the_expected_ranges(context: &mut TestAppContext) {
+fn editing_a_day_persists_and_marks_the_expected_range(context: &mut TestAppContext) {
     context.update(gpui_kit::init);
     let (app, context) = context.add_window_view(new_app);
     let (path, preferences) = temporary_preferences();
@@ -39,10 +39,7 @@ fn editing_a_day_persists_and_shades_the_expected_ranges(context: &mut TestAppCo
         let day = app.preferences.working_hours.days[2];
         assert_eq!((day.start_minute, day.end_minute), (600, 990));
         let wednesday = NaiveDate::from_ymd_opt(2026, 10, 14).unwrap();
-        assert_eq!(
-            app.off_ranges(wednesday),
-            [Some((0, 600)), Some((990, 1440))]
-        );
+        assert_eq!(app.working_range(wednesday), Some((600, 990)));
         assert!(matches!(
             app.working_form.as_ref().unwrap().status,
             Some(Ok(()))
@@ -88,7 +85,7 @@ fn invalid_hours_are_rejected_and_nothing_changes(context: &mut TestAppContext) 
 }
 
 #[gpui::test]
-fn non_working_days_are_shaded_whole_in_either_week_start(context: &mut TestAppContext) {
+fn non_working_days_have_no_marker_in_either_week_start(context: &mut TestAppContext) {
     context.update(gpui_kit::init);
     let handle = context.add_window(new_app);
     handle
@@ -97,17 +94,16 @@ fn non_working_days_are_shaded_whole_in_either_week_start(context: &mut TestAppC
             for (sunday_first, whole_day_columns) in [(false, [5, 6]), (true, [0, 6])] {
                 let first_date = week_start(thursday, sunday_first);
                 for column in 0..7 {
-                    let ranges = app.off_ranges(first_date + Duration::days(column));
-                    let shaded_whole_day = ranges[0] == Some((0, 1440));
+                    let range = app.working_range(first_date + Duration::days(column));
                     assert_eq!(
-                        shaded_whole_day,
+                        range.is_none(),
                         whole_day_columns.contains(&column),
                         "sunday_first {sunday_first}, column {column}"
                     );
                 }
             }
             app.preferences.working_hours.enabled = false;
-            assert_eq!(app.off_ranges(thursday), [None, None]);
+            assert_eq!(app.working_range(thursday), None);
         })
         .unwrap();
 }

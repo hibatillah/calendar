@@ -10,9 +10,9 @@ if [[ "${CI:-}" != "true" ]]; then
 fi
 
 installer="$(cygpath -w "$PWD/dist/brief-windows-x64.msi")"
-installation_directory="$(cygpath -u "$PROGRAMFILES")/Calendar"
-menu_directory="$(cygpath -u "$PROGRAMDATA")/Microsoft/Windows/Start Menu/Programs/Calendar"
-data_directory="$(cygpath -u "$LOCALAPPDATA")/Calendar"
+installation_directory="$(cygpath -u "$PROGRAMFILES")/Brief"
+menu_directory="$(cygpath -u "$PROGRAMDATA")/Microsoft/Windows/Start Menu/Programs/Brief"
+data_directory="$(cygpath -u "$LOCALAPPDATA")/Brief"
 preserved_file="$data_directory/installer-smoke-test.txt"
 installed=false
 
@@ -33,11 +33,11 @@ trap cleanup EXIT
 run_installer /i msi-install.log
 installed=true
 
-for file in brief-ui.exe brief.exe Run-Calendar.cmd; do
+for file in brief-ui.exe brief.exe Run-Brief.cmd; do
     [[ -f "$installation_directory/$file" ]] || { printf 'Missing installed file: %s\n' "$file" >&2; exit 1; }
 done
 
-for shortcut in Calendar.lnk "Uninstall Calendar.lnk"; do
+for shortcut in Brief.lnk "Uninstall Brief.lnk"; do
     [[ -f "$menu_directory/$shortcut" ]] || { printf 'Missing shortcut: %s\n' "$shortcut" >&2; exit 1; }
 done
 
@@ -47,7 +47,7 @@ installed=false
 for file in brief-ui.exe brief.exe; do
     [[ ! -f "$installation_directory/$file" ]] || { printf 'Uninstall left %s behind.\n' "$file" >&2; exit 1; }
 done
-[[ ! -f "$menu_directory/Calendar.lnk" ]] || { printf 'Uninstall left its Start menu shortcut behind.\n' >&2; exit 1; }
+[[ ! -f "$menu_directory/Brief.lnk" ]] || { printf 'Uninstall left its Start menu shortcut behind.\n' >&2; exit 1; }
 [[ -f "$preserved_file" ]] || { printf 'Uninstall removed user data.\n' >&2; exit 1; }
 
 printf 'MSI install, shortcuts, uninstall, and user-data preservation passed.\n'

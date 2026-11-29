@@ -57,7 +57,8 @@ calendar/
 |   |-- platform/         Paths, settings, logging, instances, credential vault
 |   |-- google/           Google OAuth, Calendar REST client, mapping
 |   `-- sync/             SQLite cache, sync engine and schedule
-|-- assets/brand/         Logo marks (tile and sun)
+|-- assets/brand/         Logo master SVGs and the generated .ico files
+|-- assets/fonts/         Bundled Geist and Geist Mono (OFL)
 |-- installer/windows/    WiX MSI authoring
 |-- scripts/              Bash entry points (build, relaunch, watch, package)
 |-- docs/                 Architecture, Google setup
@@ -86,6 +87,12 @@ The watcher debounces changes to Rust sources, Cargo manifests and bundled asset
 
 Run commands from the repository root. State goes into ignored `.local/`; logs go to the directory above.
 
+## Fonts and brand assets
+
+The UI bundles Geist and Geist Mono (static Latin subsets in `assets/fonts/`, SIL Open Font License; `OFL.txt` ships in the portable ZIP and the MSI under `third-party-licenses`). Regenerate the subsets with `uv run scripts/subset-fonts.py <geist package dir>` (get the `geist` package with `bun add geist` in a scratch directory outside the repository). Fonts are registered in `crates/ui/src/fonts.rs` before the first window opens; use `fonts::SANS` and `fonts::MONO` only.
+
+The logo masters are the SVGs in `assets/brand/`. After editing one, run `uv run scripts/build-brand-assets.py` and commit the generated `brief.ico`, `tray-dark-taskbar.ico`, `tray-light-taskbar.ico` and the installer images (`installer/windows/banner.bmp`, `dialog.bmp`). `crates/ui/build.rs` and `crates/tray/build.rs` embed the icons in `brief-ui.exe` and `brief.exe` (the tray picks the glyph for the Windows light or dark taskbar).
+
 ## Checks
 
 ```bash
@@ -100,11 +107,11 @@ GPUI tests run against a test window, without operating your desktop. Native app
 
 GitHub Actions runs shell checks and Rust checks (format, tests including GPUI interactions, Clippy) on Windows for every pull request. PRs into `main` also build the release executable, a portable ZIP and an MSI, then install and uninstall the MSI on the disposable runner. The result is uploaded as `brief-windows-x64-<commit>` for 14 days.
 
-The MSI installs `brief.exe` and `brief-ui.exe` side by side in Program Files (the tray starts the window from its own folder), creates Start-menu and desktop shortcuts that run `Run-Calendar.cmd` (starts the tray, then opens the window; a second copy of either exits or focuses the first), and registers with Windows Settings → Apps. Install, upgrade and uninstall close a running tray or window first (WiX `CloseApplication`). There is no start-with-Windows entry yet. Data lives under `%LOCALAPPDATA%\Brief` (cache, `preferences.json`, logs); uninstall preserves it and the Credential Manager entries, so disconnect accounts in Settings first to revoke access. The portable ZIP holds the same two executables and runs with `Run-Calendar.cmd`. Both are unsigned previews and contain no calendar cache.
+The MSI installs `brief.exe` and `brief-ui.exe` side by side in Program Files (the tray starts the window from its own folder), creates Start-menu and desktop shortcuts that run `Run-Brief.cmd` (starts the tray, then opens the window; a second copy of either exits or focuses the first), and registers with Windows Settings → Apps. Install, upgrade and uninstall close a running tray or window first (WiX `CloseApplication`). There is no start-with-Windows entry yet. Data lives under `%LOCALAPPDATA%\Brief` (cache, `preferences.json`, logs); uninstall preserves it and the Credential Manager entries, so disconnect accounts in Settings first to revoke access. The portable ZIP holds the same two executables and runs with `Run-Brief.cmd`. Both are unsigned previews and contain no calendar cache.
 
 Google sign-in uses the user's own OAuth client, entered in Settings > Google access (client ID in `settings.json`, client secret in Windows Credential Manager). No credentials are compiled in, and CI needs no repository secrets for the build. See [setup](docs/google.md).
 
-MSI authoring is in `installer/windows/Calendar.wxs`. Install .NET SDK 8, then `dotnet tool install --global wix --version 6.0.2` and `wix extension add --global WixToolset.UI.wixext/6.0.2` and `wix extension add --global WixToolset.Util.wixext/6.0.2`. After building the executable, run `bash scripts/package-windows.sh` and `bash scripts/package-msi.sh --version 1.10.1`. Use increasing three-part MSI versions for upgrades; CI derives its version from UTC year/month/minute-of-month. `scripts/test-msi.sh` installs and uninstalls only in disposable CI runners.
+MSI authoring is in `installer/windows/Brief.wxs`. Install .NET SDK 8, then `dotnet tool install --global wix --version 6.0.2` and `wix extension add --global WixToolset.UI.wixext/6.0.2` and `wix extension add --global WixToolset.Util.wixext/6.0.2`. After building the executable, run `bash scripts/package-windows.sh` and `bash scripts/package-msi.sh --version 1.10.1`. Use increasing three-part MSI versions for upgrades; CI derives its version from UTC year/month/minute-of-month. `scripts/test-msi.sh` installs and uninstalls only in disposable CI runners.
 
 Every push to `main` runs `.github/workflows/release.yml`, which reuses CI at the merged commit , then publishes a draft GitHub Release (`preview-<run number>`) with the ZIP, MSI and `SHA256SUMS.txt` and marks it as a prerelease. Release notes use GitHub's generated PR notes and `.github/release.yml` categories.
 

@@ -33,7 +33,10 @@ use brief_calendar::layout::range_layout;
 use brief_model::Module;
 use chrono::{Datelike, Duration, NaiveDate, Timelike, Utc};
 use chrono_tz::Tz;
-use controls::{button, calendar_toggle, event_surface, field, icon_button, note, popover};
+use controls::{
+    button, calendar_pipe, calendar_toggle, event_hover_surface, event_surface, field, nav_button,
+    note, popover,
+};
 use editor::Editor;
 use gestures::{Gesture, GestureKind};
 use gpui_kit::component::input::{Input, InputState};
@@ -43,8 +46,8 @@ use std::sync::Arc;
 use writes::InFlight;
 
 const SIDEBAR: f32 = 248.0;
-const GUTTER: f32 = 68.0;
-const HOUR: f32 = 48.0;
+const GUTTER: f32 = 64.0;
+const HOUR: f32 = 52.0;
 const RECURRING_NOTE: &str = "Recurring event: changes apply to this occurrence only.";
 
 /// What the process was asked to show first; set from the command line.
@@ -58,6 +61,12 @@ pub struct Launch {
     pub demo: bool,
     /// Demo only: the Work account's sign-in was rejected.
     pub reconnect: bool,
+    /// Demo only: no account is connected yet.
+    pub empty: bool,
+    /// Demo only: open the newest message in the Mail reader.
+    pub mail_open: bool,
+    /// Demo only: open the compose panel.
+    pub mail_compose: bool,
 }
 
 pub struct Shell {
@@ -120,7 +129,7 @@ impl Shell {
         let focus = context.focus_handle();
         focus.focus(window, context);
         let scroll = ScrollHandle::new();
-        scroll.set_offset(point(px(0.0), px(-7.0 * HOUR)));
+        scroll.set_offset(point(px(0.0), px(-7.0 * HOUR + 10.0)));
         context
             .observe(&model, |app, model, context| {
                 let finished = model.update(context, |model, _| {
@@ -193,10 +202,23 @@ impl Shell {
                 && !brief_platform::settings::Settings::load().first_run_done
                 && self.snapshot.accounts.is_empty());
         if needs_first_run {
-            self.first_run = Some(first_run::FirstRun::default());
+            self.first_run = Some(first_run::FirstRun::new(self.snapshot.configured));
         }
         if let Some(page) = &launch.settings {
             self.open_settings(page, window, context);
+        }
+        if launch.demo && launch.mail_open {
+            let newest = self
+                .mail
+                .visible("")
+                .first()
+                .map(|message| message.message_key.clone());
+            if let Some(message_key) = newest {
+                self.mail.select(&message_key, false);
+            }
+        }
+        if launch.demo && launch.mail_compose {
+            self.open_compose(None, window, context);
         }
         context.notify();
     }
@@ -265,9 +287,9 @@ fn week_start(date: NaiveDate, sunday_first: bool) -> NaiveDate {
     date - Duration::days(i64::from(offset))
 }
 
-/// Hours outside the working schedule: a faint tint of the foreground over the background.
-fn off_hours() -> u32 {
+/// The working-hours marker bar: the accent at 60 % over the background.
+fn working_marker_color() -> u32 {
     let palette = p();
 
-    crate::theme::mix(palette.foreground, palette.background, 0.035)
+    crate::theme::mix(palette.accent, palette.background, 0.6)
 }

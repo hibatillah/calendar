@@ -1,3 +1,5 @@
+<img src="assets/brand/mark.svg" alt="Brief logo" width="64">
+
 # Brief
 
 A lightweight Google Calendar and Gmail client for Windows, built with Rust and GPUI.
@@ -23,4 +25,4 @@ Sign-in needs a Google OAuth client of your own: create a Desktop app client and
 
 ## License
 
-[MIT](LICENSE). The UI uses the Windows system font; no fonts are bundled.
+[MIT](LICENSE). The UI bundles Geist and Geist Mono (SIL Open Font License 1.1, see `assets/fonts/OFL.txt`).

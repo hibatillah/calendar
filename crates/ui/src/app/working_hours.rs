@@ -1,7 +1,10 @@
-//! The Working hours settings page and the shading it draws behind the week grid.
+//! The Working hours settings page and the marker bars it draws beside each week-grid column.
 
 use super::preferences::WorkingDay;
 use super::*;
+use crate::widgets::{
+    field_shell, ghost_button, icon, muted_text, primary_button, setting_group, setting_row, switch,
+};
 use gpui_kit::component::input::{Input, InputState};
 
 /// Display name and element identifier of each weekday, indexed by days from Monday.
@@ -92,14 +95,14 @@ impl Shell {
         context.notify();
     }
 
-    /// Minute ranges of `date` that lie outside the working hours.
-    pub(super) fn off_ranges(&self, date: NaiveDate) -> [Option<(u32, u32)>; 2] {
-        self.preferences.working_hours.off_ranges(date.weekday())
+    /// Minute range of `date` to mark as working time.
+    pub(super) fn working_range(&self, date: NaiveDate) -> Option<(u32, u32)> {
+        self.preferences.working_hours.working_range(date.weekday())
     }
 
-    /// The shading behind the hour lines, one block per off-hours range of each of the eight columns.
+    /// A 4 px bar at the left edge of each of the eight columns over its working hours.
     /// Columns map to dates, so the first weekday never matters for the weekday of a column.
-    pub(super) fn off_hours_layer(
+    pub(super) fn working_marker_layer(
         &self,
         first_date: NaiveDate,
         day_width: f32,
@@ -115,15 +118,16 @@ impl Shell {
             .overflow_hidden();
         for column in 0..8 {
             let date = first_date + Duration::days(column);
-            for (from, to) in self.off_ranges(date).into_iter().flatten() {
+            if let Some((from, to)) = self.working_range(date) {
                 layer = layer.child(
                     div()
                         .absolute()
-                        .left(px(column as f32 * day_width - horizontal_offset))
+                        .left(px(column as f32 * day_width - horizontal_offset + 5.0))
                         .top(px(from as f32 * minute_height))
-                        .w(px(day_width))
+                        .w(px(4.0))
                         .h(px((to - from) as f32 * minute_height))
-                        .bg(rgb(off_hours())),
+                        .rounded(px(2.0))
+                        .bg(rgb(working_marker_color())),
                 );
             }
         }
@@ -135,116 +139,140 @@ impl Shell {
         content: Stateful<Div>,
         context: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let heading = div()
-            .text_size(px(20.0))
-            .font_weight(FontWeight::SEMIBOLD)
-            .mb_2()
-            .child("Working hours");
+        let header = div()
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .mb(px(14.0))
+            .child(
+                ghost_button("working-back", "General").on_click(context.listener(
+                    |app, _, window, context| {
+                        app.select_settings_section("general", window, context)
+                    },
+                )),
+            )
+            .child(div().text_color(rgb(p().muted)).child("/"))
+            .child(
+                div()
+                    .ml(px(6.0))
+                    .text_size(px(17.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Working hours"),
+            );
         let Some(form) = &self.working_form else {
-            return content.child(heading);
+            return content.child(header);
         };
         let marker = form.marker;
         let first_day = if self.preferences.sunday_first { 6 } else { 0 };
+        let toggle = |id: &'static str, on: bool| {
+            div()
+                .id(id)
+                .occlude()
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, |_, _, context| {
+                    context.stop_propagation()
+                })
+                .child(switch(on))
+        };
         let rows = (0..7).map(|offset| {
             let index = (first_day + offset) % 7;
             let day = &form.days[index];
             let enabled = day.enabled;
-            div()
-                .flex()
-                .items_center()
-                .gap_3()
-                .py_1()
-                .child(
-                    div()
-                        .w(px(100.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .when(!enabled, |element| element.text_color(rgb(p().muted)))
-                        .child(DAYS[index].0),
-                )
-                .child(
-                    Self::choice(
-                        DAYS[index].1,
-                        if enabled { "Working" } else { "Day off" },
-                        enabled,
-                    )
-                    .w(px(84.0))
-                    .justify_center()
-                    .on_click(context.listener(move |app, _, _, context| {
-                        if let Some(day) = app
-                            .working_form
-                            .as_mut()
-                            .and_then(|form| form.days.get_mut(index))
-                        {
-                            day.enabled = !day.enabled;
-                        }
-                        context.notify();
-                    })),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .when(!enabled, |element| element.opacity(0.5))
-                        .child(div().w(px(84.0)).child(Input::new(&day.start)))
-                        .child(div().text_color(rgb(p().muted)).child("to"))
-                        .child(div().w(px(84.0)).child(Input::new(&day.end))),
-                )
-        });
-        content
-            .child(heading)
-            .child(Self::setting_row(
-                "Mark working hours",
-                "Shade the hours outside your working hours in the week view",
+            let summary = match WorkingDay::parse(
+                enabled,
+                day.start.read(context).value().as_ref(),
+                day.end.read(context).value().as_ref(),
+            ) {
+                Ok(parsed) if enabled => {
+                    let minutes = parsed.end_minute - parsed.start_minute;
+                    if minutes % 60 == 0 {
+                        format!("{} hours", minutes / 60)
+                    } else {
+                        format!("{} h {:02} min", minutes / 60, minutes % 60)
+                    }
+                }
+                Ok(_) => "Day off".to_owned(),
+                Err(_) if enabled => "Check the times".to_owned(),
+                Err(_) => "Day off".to_owned(),
+            };
+
+            setting_row(
+                DAYS[index].0,
+                summary,
                 div()
                     .flex()
-                    .gap_1()
-                    .child(Self::choice("working-marker-on", "Show", marker).on_click(
-                        context.listener(|app, _, _, context| {
-                            if let Some(form) = &mut app.working_form {
-                                form.marker = true;
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .when(!enabled, |element| element.opacity(0.5))
+                            .child(field_shell(
+                                SharedString::from(format!("working-start-{index}")),
+                                day.start.read(context).focus_handle(context),
+                                Input::new(&day.start).appearance(false),
+                                84.0,
+                            ))
+                            .child(icon("icons/arrow-right.svg", 14.0, p().muted))
+                            .child(field_shell(
+                                SharedString::from(format!("working-end-{index}")),
+                                day.end.read(context).focus_handle(context),
+                                Input::new(&day.end).appearance(false),
+                                84.0,
+                            )),
+                    )
+                    .child(toggle(DAYS[index].1, enabled).on_click(context.listener(
+                        move |app, _, _, context| {
+                            if let Some(day) = app
+                                .working_form
+                                .as_mut()
+                                .and_then(|form| form.days.get_mut(index))
+                            {
+                                day.enabled = !day.enabled;
                             }
                             context.notify();
-                        }),
-                    ))
-                    .child(Self::choice("working-marker-off", "Hide", !marker).on_click(
-                        context.listener(|app, _, _, context| {
+                        },
+                    ))),
+            )
+        });
+        content
+            .child(header)
+            .child(setting_group(
+                "Working hours marker",
+                None,
+                [setting_row(
+                    "Mark working hours",
+                    "Mark your working hours in the week view",
+                    toggle("working-marker", marker).on_click(context.listener(
+                        |app, _, _, context| {
                             if let Some(form) = &mut app.working_form {
-                                form.marker = false;
+                                form.marker = !form.marker;
                             }
                             context.notify();
-                        }),
+                        },
                     )),
+                )],
             ))
-            .child(
-                div()
-                    .py_2()
-                    .border_t_1()
-                    .border_color(rgb(p().border))
-                    .children(rows),
-            )
-            .child(
-                div()
-                    .py_2()
-                    .text_size(px(12.0))
-                    .text_color(rgb(p().muted))
-                    .child("The same schedule repeats every week. It only marks the calendar; it does not affect notifications or invitations."),
-            )
+            .child(setting_group("Weekly schedule", None, rows))
+            .child(muted_text(
+                "The same schedule repeats every week. It only marks the calendar; it does not affect notifications or invitations.",
+            ))
             .when_some(form.status.clone(), |element, status| {
-                element.child(match status {
+                element.child(div().mt_3().child(match status {
                     Ok(()) => note("Saved.", p().muted),
                     Err(reason) => note(reason, p().destructive),
-                })
+                }))
             })
             .child(
-                button("save-working-hours", "Save")
-                    .h(px(32.0))
-                    .w(px(80.0))
-                    .justify_center()
-                    .bg(rgb(p().accent))
-                    .text_color(rgb(p().accent_foreground))
-                    .rounded_lg()
-                    .on_click(context.listener(|app, _, _, context| app.save_working_hours(context))),
+                div().mt_3().child(
+                    primary_button("save-working-hours", "Save")
+                        .w(px(80.0))
+                        .on_click(
+                            context.listener(|app, _, _, context| app.save_working_hours(context)),
+                        ),
+                ),
             )
     }
 }

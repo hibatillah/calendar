@@ -26,6 +26,8 @@ pub struct Palette {
     pub foreground: u32,
     pub muted: u32,
     pub border: u32,
+    /// Control border: inputs, outline buttons and the off state of switches.
+    pub input: u32,
     pub border_sidebar: u32,
     pub divider: u32,
     pub grid_line: u32,
@@ -73,6 +75,7 @@ impl Palette {
             foreground: oklch(0.31, 0.008, 84.6),
             muted: oklch(0.51, 0.0, 0.0),
             border: oklch(0.943, 0.0, 0.0),
+            input: oklch(0.905, 0.0, 0.0),
             border_sidebar: oklch(0.958, 0.003, 84.6),
             divider: oklch(0.94, 0.004, 91.4),
             grid_line: oklch(0.961, 0.0, 0.0),
@@ -94,6 +97,7 @@ impl Palette {
             foreground: oklch(0.985, 0.0, 0.0),
             muted: oklch(0.712, 0.013, 286.1),
             border: oklch(0.285, 0.0, 0.0),
+            input: oklch(0.34, 0.0, 0.0),
             border_sidebar: oklch(0.269, 0.0, 0.0),
             divider: oklch(0.293, 0.0, 0.0),
             grid_line: oklch(0.235, 0.0, 0.0),
@@ -136,11 +140,11 @@ pub fn apply(dark: bool, context: &mut App) {
     );
     Theme::update(context, |theme| {
         let color = |value: u32| -> Hsla { rgb(value).into() };
-        theme.font_family = FONT.into();
+        theme.font_family = crate::fonts::SANS.into();
         theme.background = color(palette.background);
         theme.foreground = color(palette.foreground);
         theme.border = color(palette.border);
-        theme.input = color(palette.border);
+        theme.input = color(palette.input);
         theme.muted = color(palette.hover);
         theme.muted_foreground = color(palette.muted);
         theme.popover = color(palette.popover);
@@ -159,9 +163,6 @@ pub fn apply(dark: bool, context: &mut App) {
         theme.title_bar_border = transparent_black();
     });
 }
-
-/// Windows 11 system font: no bytes in the binary and no font loading at start-up.
-pub const FONT: &str = "Segoe UI Variable";
 
 /// Blends `color` into `base` by `amount` (0..=1); event blocks mix their colour at 36 % into the
 /// background and keep it solid for the edge and the checkbox.

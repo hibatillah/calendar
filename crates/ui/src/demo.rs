@@ -24,6 +24,8 @@ pub enum Variant {
     Healthy,
     /// The Work account's refresh token was rejected.
     Reconnect,
+    /// Configured, but no account is connected yet.
+    Empty,
 }
 
 fn permissions(gmail: bool) -> (Option<Permissions>, bool) {
@@ -68,6 +70,13 @@ fn account(
 }
 
 pub fn snapshot(variant: Variant, today: chrono::NaiveDate) -> Snapshot {
+    if variant == Variant::Empty {
+        return Snapshot {
+            configured: true,
+            zone: Some(ZONE),
+            ..Snapshot::default()
+        };
+    }
     let mut work = account(
         WORK,
         "habib@work.example.com",

@@ -27,16 +27,28 @@ use tray_icon::{
     Icon, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent,
     menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
 };
-use windows::Win32::{
-    Foundation::{LPARAM, WPARAM},
-    System::Threading::GetCurrentThreadId,
-    UI::WindowsAndMessaging::{
-        DispatchMessageW, GetMessageW, MSG, PM_NOREMOVE, PeekMessageW, PostThreadMessageW,
-        TranslateMessage, WM_APP,
+use windows::{
+    Win32::{
+        Foundation::{LPARAM, WPARAM},
+        System::{
+            Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW},
+            Threading::GetCurrentThreadId,
+        },
+        UI::{
+            HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext},
+            WindowsAndMessaging::{
+                DispatchMessageW, GetMessageW, GetSystemMetrics, MSG, PM_NOREMOVE, PeekMessageW,
+                PostThreadMessageW, SM_CXSMICON, TranslateMessage, WM_APP,
+            },
+        },
     },
+    core::w,
 };
 
 const UI_EXECUTABLE: &str = "brief-ui.exe";
+/// Icon resource ids embedded by `build.rs`: the glyph for a dark and for a light taskbar.
+const TRAY_ICON_DARK_TASKBAR: u16 = 2;
+const TRAY_ICON_LIGHT_TASKBAR: u16 = 3;
 /// How far ahead the "Next" item looks into the cache.
 const LOOKAHEAD: Duration = Duration::days(14);
 
@@ -47,6 +59,10 @@ fn main() {
         return;
     };
     logging::init("tray");
+
+    // Per-monitor awareness lets the tray icon load the 20, 24 or 32 px frame at 125, 150, 200 %.
+    // SAFETY: called once at start-up before any window exists.
+    let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
 
     // Posting a thread message needs the queue to exist; creating it first avoids a lost first update.
     let mut message = MSG::default();
@@ -64,6 +80,7 @@ fn main() {
         .spawn(move || run_worker(&messages, &worker_summary, main_thread))
         .expect("spawn tray sync thread");
 
+    let mut light_taskbar = taskbar_is_light();
     let open = MenuItem::with_id("open", "Open Calendar", true, None);
     let next = MenuItem::with_id("next", "No upcoming events", false, None);
     let sync = MenuItem::with_id("sync", "Sync now", true, None);
@@ -84,7 +101,7 @@ fn main() {
     let tray = built.map_err(|error| error.to_string()).and_then(|()| {
         TrayIconBuilder::new()
             .with_tooltip("Brief")
-            .with_icon(icon().map_err(|error| error.to_string())?)
+            .with_icon(tray_icon(light_taskbar).map_err(|error| error.to_string())?)
             .with_menu(Box::new(menu))
             .with_menu_on_left_click(false)
             .build()
@@ -107,6 +124,14 @@ fn main() {
 
     // SAFETY: standard message loop; `message` is only read after `GetMessageW` filled it.
     while unsafe { GetMessageW(&mut message, None, 0, 0) }.0 > 0 {
+        // The loop wakes on tray hover, clicks and sync summaries, so a theme change shows up there.
+        let light = taskbar_is_light();
+        if light != light_taskbar
+            && let Ok(icon) = tray_icon(light)
+        {
+            let _ = tray.set_icon(Some(icon));
+            light_taskbar = light;
+        }
         if message.message == WM_APP {
             apply_summary();
         } else {
@@ -206,27 +231,56 @@ fn run_worker(messages: &mpsc::Receiver<Message>, summary: &SharedSummary, main_
     });
 }
 
-fn icon() -> Result<Icon, tray_icon::BadIcon> {
-    let mut pixels = Vec::with_capacity(32 * 32 * 4);
-    for vertical in 0..32 {
-        for horizontal in 0..32 {
-            let distance = (horizontal as f32 - 15.5).powi(2) + (vertical as f32 - 15.5).powi(2);
-            let inside = (30.0..180.0).contains(&distance);
-            pixels.extend_from_slice(&[183, 180, 239, if inside { 255 } else { 0 }]);
-        }
-    }
+/// The glyph that stays legible on the current taskbar, at the size the shell shows (Windows picks the nearest frame).
+fn tray_icon(light_taskbar: bool) -> Result<Icon, tray_icon::BadIcon> {
+    // SAFETY: plain Win32 metric query.
+    let side = unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16) as u32;
 
-    Icon::from_rgba(pixels, 32, 32)
+    Icon::from_resource(tray_icon_id(light_taskbar), Some((side, side)))
+}
+
+fn tray_icon_id(light_taskbar: bool) -> u16 {
+    if light_taskbar {
+        TRAY_ICON_LIGHT_TASKBAR
+    } else {
+        TRAY_ICON_DARK_TASKBAR
+    }
+}
+
+/// The taskbar and tray follow the "system" light/dark setting, not the app setting.
+fn taskbar_is_light() -> bool {
+    let mut value = 0u32;
+    let mut size = size_of::<u32>() as u32;
+    // SAFETY: `value` and `size` outlive the call and `size` is its byte length.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"),
+            w!("SystemUsesLightTheme"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&raw mut value).cast()),
+            Some(&mut size),
+        )
+    };
+
+    status.is_ok() && value == 1
 }
 
 #[cfg(test)]
 mod tests {
-    use super::should_poll;
+    use super::{TRAY_ICON_DARK_TASKBAR, TRAY_ICON_LIGHT_TASKBAR, should_poll, tray_icon_id};
 
     #[test]
     fn polling_waits_for_the_ui_to_close_and_for_a_configured_client() {
         assert!(should_poll(false, true));
         assert!(!should_poll(true, true));
         assert!(!should_poll(false, false));
+    }
+
+    #[test]
+    fn each_taskbar_theme_gets_its_own_glyph() {
+        assert_eq!(tray_icon_id(false), TRAY_ICON_DARK_TASKBAR);
+        assert_eq!(tray_icon_id(true), TRAY_ICON_LIGHT_TASKBAR);
     }
 }

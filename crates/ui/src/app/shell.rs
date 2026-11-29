@@ -1,5 +1,5 @@
 use super::*;
-use crate::widgets::{Tone, banner, ghost_button};
+use crate::widgets::{Tone, banner_with, small_primary_button};
 use chrome::{CONTROLS_WIDTH, TOP_ROW};
 
 impl Render for Shell {
@@ -13,7 +13,7 @@ impl Render for Shell {
             .text_color(rgb(p().foreground))
             .text_size(px(13.0))
             .bg(rgb(p().background))
-            .font_family(crate::theme::FONT)
+            .font_family(crate::fonts::SANS)
             .on_key_down(
                 context.listener(|app, event: &KeyDownEvent, window, context| {
                     if app.first_run.is_none() && app.shell_shortcut(event, window, context) {
@@ -87,12 +87,12 @@ impl Render for Shell {
                         .top(px(TOP_ROW - 4.0))
                         .right(px(CONTROLS_WIDTH + 200.0))
                         .w(px(168.0))
-                        .p_1()
-                        .rounded(px(14.0))
+                        .p(px(4.0))
+                        .rounded(px(10.0))
                         .bg(rgb(p().popover))
                         .border_1()
                         .border_color(rgb(p().border))
-                        .shadow_lg()
+                        .shadow(crate::widgets::overlay_shadow())
                         .child(
                             button("view-week", "Week · W")
                                 .border_0()
@@ -147,8 +147,7 @@ impl Shell {
             .items_center()
             .gap_2()
             .pl_6()
-            .pr(px(CONTROLS_WIDTH))
-            .child(self.drag_filler())
+            .pr(px(CONTROLS_WIDTH + 8.0))
             .child(
                 button(
                     "view-selector",
@@ -156,7 +155,7 @@ impl Shell {
                 )
                 .child(crate::widgets::icon(
                     "icons/chevron-down.svg",
-                    14.0,
+                    12.0,
                     palette.muted,
                 ))
                 .on_click(context.listener(|app, _, _, context| {
@@ -164,9 +163,6 @@ impl Shell {
                     context.notify();
                 })),
             )
-            .child(button("new-event", "New").on_click(
-                context.listener(|app, _, window, context| app.new_event(window, context)),
-            ))
             .child(
                 button("today", "Today").on_click(context.listener(|app, _, _, context| {
                     app.go_today();
@@ -175,26 +171,34 @@ impl Shell {
                 })),
             )
             .child(
-                icon_button(
+                nav_button(
                     "previous",
                     if self.month_view {
                         "icons/chevron-up.svg"
                     } else {
                         "icons/chevron-left.svg"
                     },
+                    14.0,
                 )
                 .on_click(context.listener(|app, _, _, context| app.navigate(-7, context))),
             )
             .child(
-                icon_button(
+                nav_button(
                     "next",
                     if self.month_view {
                         "icons/chevron-down.svg"
                     } else {
                         "icons/chevron-right.svg"
                     },
+                    14.0,
                 )
                 .on_click(context.listener(|app, _, _, context| app.navigate(7, context))),
+            )
+            .child(self.drag_filler())
+            .child(
+                nav_button("new-event", "icons/square-pen.svg", 16.0).on_click(
+                    context.listener(|app, _, window, context| app.new_event(window, context)),
+                ),
             )
     }
 
@@ -211,17 +215,28 @@ impl Shell {
             .join(", ");
 
         Some(
-            div().px_4().pb_2().flex_shrink_0().child(
-                banner(
+            div().mx_4().mb_1().flex_shrink_0().child(
+                banner_with(
                     Tone::Danger,
                     "icons/triangle-alert.svg",
-                    format!("Reconnect Google for {names}. Showing the last saved events."),
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_x_1()
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(format!("Reconnect Google for {names}.")),
+                        )
+                        .child("Showing the last saved events."),
                 )
-                .child(ghost_button("reconnect-google", "Reconnect").on_click(
-                    context.listener(|app, _, window, context| {
-                        app.open_settings("accounts", window, context)
-                    }),
-                )),
+                .child(
+                    small_primary_button("reconnect-google", "Reconnect").on_click(
+                        context.listener(|app, _, window, context| {
+                            app.open_settings("accounts", window, context)
+                        }),
+                    ),
+                ),
             ),
         )
     }
@@ -247,16 +262,15 @@ impl Shell {
             })
             .child(
                 div()
-                    .h(px(40.0))
+                    .h(px(44.0))
                     .flex_shrink_0()
-                    .px_5()
+                    .px_6()
                     .flex()
-                    .items_end()
-                    .pb_1()
+                    .items_center()
                     .child(
                         div()
                             .text_size(px(22.0))
-                            .font_weight(FontWeight::BOLD)
+                            .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(p().foreground))
                             .child(self.date.format("%B %Y").to_string()),
                     ),
@@ -265,7 +279,7 @@ impl Shell {
                 element
                     .child(
                         div()
-                            .h(px(26.0))
+                            .h(px(30.0))
                             .flex_shrink_0()
                             .flex()
                             .items_center()
@@ -275,10 +289,16 @@ impl Shell {
                                 div()
                                     .w(px(GUTTER))
                                     .flex_shrink_0()
-                                    .text_center()
-                                    .text_size(px(9.0))
+                                    .pr(px(8.0))
+                                    .text_right()
+                                    .text_size(px(11.0))
                                     .text_color(rgb(p().muted))
-                                    .child("GMT+7"),
+                                    .child(timeline::gmt_label(
+                                        chrono::Offset::fix(
+                                            Utc::now().with_timezone(&self.timezone).offset(),
+                                        )
+                                        .local_minus_utc(),
+                                    )),
                             )
                             .child(
                                 div()
@@ -304,18 +324,21 @@ impl Shell {
                                             .flex()
                                             .items_center()
                                             .justify_center()
-                                            .gap_2()
+                                            .gap(px(6.0))
                                             .text_color(rgb(if today {
                                                 p().foreground
                                             } else {
                                                 p().muted
                                             }))
+                                            .when(today, |element| {
+                                                element.font_weight(FontWeight::SEMIBOLD)
+                                            })
                                             .child(date.format("%a").to_string())
                                             .child(
                                                 div()
-                                                    .w(px(20.0))
-                                                    .h(px(22.0))
-                                                    .rounded_md()
+                                                    .min_w(px(24.0))
+                                                    .h(px(24.0))
+                                                    .rounded(px(12.0))
                                                     .flex()
                                                     .items_center()
                                                     .justify_center()
@@ -331,7 +354,7 @@ impl Shell {
                     )
                     .child(
                         div()
-                            .h(px(24.0))
+                            .h(px(30.0))
                             .flex_shrink_0()
                             .flex()
                             .border_b_1()
@@ -340,11 +363,12 @@ impl Shell {
                                 div()
                                     .w(px(GUTTER))
                                     .flex_shrink_0()
-                                    .text_size(px(9.0))
+                                    .pr(px(8.0))
+                                    .text_right()
+                                    .text_size(px(11.0))
+                                    .line_height(px(30.0))
                                     .text_color(rgb(p().muted))
-                                    .pt_2()
-                                    .text_center()
-                                    .child("all-day"),
+                                    .child("All-day"),
                             )
                             .child(
                                 div()
@@ -364,6 +388,10 @@ impl Shell {
                                             .h_full()
                                             .w(px(day_width))
                                             .overflow_hidden()
+                                            .border_l_1()
+                                            .border_color(rgb(p().border))
+                                            .px(px(4.0))
+                                            .py(px(3.0))
                                             .children(
                                                 all_events
                                                     .iter()
@@ -388,13 +416,29 @@ impl Shell {
                                                                 "all-day-{}-{day}",
                                                                 event.event_id
                                                             )))
-                                                            .m_1()
-                                                            .px_2()
-                                                            .rounded_md()
-                                                            .text_size(px(10.0))
-                                                            .bg(rgb(event.color).opacity(0.2))
+                                                            .h(px(22.0))
+                                                            .px(px(8.0))
+                                                            .flex()
+                                                            .items_center()
+                                                            .gap(px(6.0))
+                                                            .overflow_hidden()
+                                                            .whitespace_nowrap()
+                                                            .rounded(px(6.0))
+                                                            .text_size(px(12.0))
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .bg(rgb(crate::theme::mix(
+                                                                event.color,
+                                                                p().background,
+                                                                0.34,
+                                                            )))
                                                             .cursor_pointer()
-                                                            .child(event.title.clone())
+                                                            .child(calendar_pipe(event.color))
+                                                            .child(
+                                                                div()
+                                                                    .min_w_0()
+                                                                    .truncate()
+                                                                    .child(event.title.clone()),
+                                                            )
                                                             .on_click(context.listener(
                                                                 move |app, _, _, context| {
                                                                     app.show_details(
@@ -420,10 +464,14 @@ impl Shell {
                         .bottom_3()
                         .right_3()
                         .max_w(px(420.0))
-                        .p_3()
-                        .rounded_md()
+                        .px_3()
+                        .py(px(10.0))
+                        .rounded(px(10.0))
+                        .border_1()
+                        .border_color(rgb(p().border))
+                        .shadow(crate::widgets::overlay_shadow())
                         .bg(rgb(p().popover))
-                        .text_size(px(11.0))
+                        .text_size(px(12.0))
                         .text_color(rgb(p().foreground))
                         .children(notices.into_iter().map(|notice| div().child(notice))),
                 )

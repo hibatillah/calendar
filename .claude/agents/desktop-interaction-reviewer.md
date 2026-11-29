@@ -12,7 +12,7 @@ tools: Read, Grep, Glob
 Review the supplied changed paths and requested behavior. Read `CONTRIBUTING.md`, `.claude/rules/desktop-ui.md`, `.claude/rules/calendar-behavior.md` and `.claude/rules/verification.md` before reviewing, and `DESIGN.md` when it exists. If the `gpui-kit` skill content is not in your context, continue without it.
 
 1. Trace the affected render, input-handler and state-update paths. Include shared layout or service code only where it affects the interaction.
-2. Check hit-target overlap, explicit icon contrast, native titlebar drag regions, sidebar reopening, minimum window size, Inter inheritance and header/sidebar continuity.
+2. Check hit-target overlap, explicit icon contrast, native titlebar drag regions, sidebar reopening, minimum window size, Geist inheritance and header/sidebar continuity.
 3. Check popover/dialog focus and dismissal, wheel/pointer propagation, free date scrolling, Today/week-start alignment, sidebar highlights and optimistic success/failure transitions.
 4. Check that views take colors, sizes and radii from the theme tokens and contain no literal values.
 5. Examine existing regression tests and supplied execution results. Check Windows-only platform code. Native appearance needs visual evidence; source inspection cannot certify it.

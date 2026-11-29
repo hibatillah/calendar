@@ -16,7 +16,7 @@ cargo_command build --locked --release -p brief-ui -p brief-tray
 
 mkdir -p "$package_directory/third-party-licenses"
 cp -- target/release/brief-ui.exe target/release/brief.exe "$package_directory/"
-cp -- installer/windows/Run-Calendar.cmd LICENSE README.md docs/google.md "$package_directory/"
+cp -- installer/windows/Run-Brief.cmd assets/brand/brief.ico LICENSE README.md docs/google.md "$package_directory/"
 cp -- assets/fonts/OFL.txt "$package_directory/third-party-licenses/"
 
 rm -f dist/brief-windows-x64.zip

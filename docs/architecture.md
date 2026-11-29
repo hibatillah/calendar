@@ -73,7 +73,8 @@ calendar/
 │   │                           Google ↔ core mapping. No GPUI, no storage.
 │   └── sync/                   SQLite cache, sync tokens, operation journal,
 │                               sync engine and scheduler
-├── assets/brand/               logo marks
+├── assets/brand/               logo masters (SVG), generated .ico files
+├── assets/fonts/               bundled Geist and Geist Mono subsets, OFL licence
 ├── installer/windows/          WiX MSI authoring + Run-Calendar.cmd launcher
 ├── scripts/                    plain Bash only (cargo, start, dev-desktop, package-*, test-*)
 ├── docs/                       architecture, google setup

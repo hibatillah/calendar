@@ -139,19 +139,14 @@ impl WorkingHours {
         self
     }
 
-    /// Minute ranges of the day to shade: before the start and after the end, or the whole day when it is off.
-    pub fn off_ranges(&self, weekday: Weekday) -> [Option<(u32, u32)>; 2] {
+    /// Minute range of the day to mark in the grid, or `None` when the marker or the day is off.
+    pub fn working_range(&self, weekday: Weekday) -> Option<(u32, u32)> {
         if !self.enabled {
-            return [None, None];
+            return None;
         }
         let day = self.days[weekday.num_days_from_monday() as usize];
-        if !day.enabled {
-            return [Some((0, MINUTES_PER_DAY)), None];
-        }
-        [
-            (day.start_minute > 0).then_some((0, day.start_minute)),
-            (day.end_minute < MINUTES_PER_DAY).then_some((day.end_minute, MINUTES_PER_DAY)),
-        ]
+
+        day.enabled.then_some((day.start_minute, day.end_minute))
     }
 }
 
@@ -270,7 +265,7 @@ mod tests {
     }
 
     #[test]
-    fn stored_hours_that_are_invalid_fall_back_and_off_ranges_follow_the_schedule() {
+    fn stored_hours_that_are_invalid_fall_back_and_the_marker_follows_the_schedule() {
         let mut hours = WorkingHours::default();
         hours.days[1].start_minute = 900;
         hours.days[1].end_minute = 600;
@@ -285,15 +280,12 @@ mod tests {
         );
         assert_eq!(hours.days[2].end_minute, 1020);
 
-        assert_eq!(
-            hours.off_ranges(Weekday::Mon),
-            [Some((0, 540)), Some((1020, 1440))]
-        );
-        assert_eq!(hours.off_ranges(Weekday::Sat), [Some((0, 1440)), None]);
+        assert_eq!(hours.working_range(Weekday::Mon), Some((540, 1020)));
+        assert_eq!(hours.working_range(Weekday::Sat), None);
         let off = WorkingHours {
             enabled: false,
             ..hours
         };
-        assert_eq!(off.off_ranges(Weekday::Mon), [None, None]);
+        assert_eq!(off.working_range(Weekday::Mon), None);
     }
 }

@@ -45,7 +45,7 @@ jobs:
             fi
           else
             gh release create "$RELEASE_TAG" --target "$GITHUB_SHA" --draft --prerelease \
-              --title "Calendar preview ${GITHUB_RUN_NUMBER}" --generate-notes \
+              --title "Brief preview ${GITHUB_RUN_NUMBER}" --generate-notes \
               --notes "Development preview for Windows. Unsigned. See docs/google.md for Google sign-in."
           fi
           gh release upload "$RELEASE_TAG" release-assets/* --clobber

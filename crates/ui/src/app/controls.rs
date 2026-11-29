@@ -5,7 +5,22 @@ pub(super) fn event_surface(color: u32) -> u32 {
     crate::theme::mix(color, p().background, 0.36)
 }
 
-pub(super) use crate::widgets::{button, icon_button};
+/// Hover fill of an event block: the account colour a little stronger.
+pub(super) fn event_hover_surface(color: u32) -> u32 {
+    crate::theme::mix(color, p().background, 0.46)
+}
+
+/// The 3 x 12 bar in the account colour that leads an event title.
+pub(super) fn calendar_pipe(color: u32) -> Div {
+    div()
+        .w(px(3.0))
+        .h(px(12.0))
+        .flex_shrink_0()
+        .rounded(px(2.0))
+        .bg(rgb(color))
+}
+
+pub(super) use crate::widgets::{button, nav_button};
 
 /// A calendar row under an account: checkbox in the account colour and the calendar name.
 pub(super) fn calendar_toggle(
@@ -21,14 +36,14 @@ pub(super) fn calendar_toggle(
             context.stop_propagation()
         })
         .h(px(30.0))
-        .pl(px(26.0))
-        .pr_2()
+        .pl(px(30.0))
+        .pr(px(6.0))
         .flex()
         .items_center()
-        .gap_2()
+        .gap(px(10.0))
         .rounded(px(8.0))
         .cursor_pointer()
-        .hover(|style| style.bg(rgb(p().hover)))
+        .hover(|style| style.bg(rgb(p().sidebar_accent)))
         .child(crate::widgets::checkbox(color, visible))
         .child(
             div()
@@ -46,7 +61,8 @@ pub(super) fn field(label: &'static str, input: impl IntoElement) -> Div {
         .mb_3()
         .child(
             div()
-                .text_size(px(9.0))
+                .text_size(px(11.0))
+                .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(p().muted))
                 .mb_1()
                 .child(label),
@@ -67,10 +83,10 @@ pub(super) fn popover(content: impl IntoElement) -> impl IntoElement {
     div()
         .absolute()
         .id("event-popover")
-        .top(px(70.0))
+        .top(px(56.0))
         .right(px(20.0))
         .bottom(px(20.0))
-        .w(px(370.0))
+        .w(px(360.0))
         .occlude()
         .overflow_y_scroll()
         .on_scroll(|_, _, context| context.stop_propagation())
@@ -80,12 +96,12 @@ pub(super) fn popover(content: impl IntoElement) -> impl IntoElement {
         .child(
             div()
                 .w_full()
-                .p_4()
-                .rounded_xl()
+                .overflow_hidden()
+                .rounded(px(14.0))
                 .bg(rgb(p().popover))
                 .border_1()
                 .border_color(rgb(p().border))
-                .shadow_lg()
+                .shadow(crate::widgets::overlay_shadow())
                 .child(content),
         )
 }

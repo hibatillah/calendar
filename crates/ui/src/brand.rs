@@ -3,6 +3,7 @@
 //! The logo is two single-colour SVGs (the tile follows the text colour, the sun is Sunlight) so
 //! it recolours with the theme like any icon. Master files are in `assets/brand/`.
 
+use crate::theme::SUNLIGHT;
 use gpui_kit::{assets::AllAssets, *};
 use std::borrow::Cow;
 
@@ -31,4 +32,22 @@ impl AssetSource for Assets {
 
         Ok(entries)
     }
+}
+
+/// The logo at `size`: tile in `tile_color`, sun in Sunlight, stacked as the master SVGs define.
+pub fn mark(size: f32, tile_color: u32) -> Div {
+    div()
+        .relative()
+        .flex_shrink_0()
+        .size(px(size))
+        .child(svg().path(TILE).size(px(size)).text_color(rgb(tile_color)))
+        .child(
+            svg()
+                .path(SUN)
+                .absolute()
+                .top_0()
+                .left_0()
+                .size(px(size))
+                .text_color(rgb(SUNLIGHT)),
+        )
 }

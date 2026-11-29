@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::service::snapshot::CalendarView;
+use crate::widgets::{danger_button, primary_button};
 use brief_calendar::resolve_local;
 use gpui_kit::component::input::{Input, InputState};
 use writes::Action;
@@ -212,141 +213,162 @@ impl Shell {
         let editor = self.editor.as_ref().unwrap();
         let saving = editor.in_flight.is_some();
         let calendars: Vec<&CalendarView> = self.writable_calendars().collect();
-        let toggle = |label: &'static str| {
-            button(label, label)
-                .h(px(32.0))
-                .bg(rgb(p().hover))
-                .rounded_lg()
-        };
+        let all_day_toggle = div()
+            .id("all-day")
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, context| {
+                context.stop_propagation()
+            })
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .mb_3()
+            .cursor_pointer()
+            .child(crate::widgets::checkbox(p().accent, editor.all_day))
+            .child(div().text_size(px(13.0)).child("All day"));
 
         popover(
             div()
                 .child(
                     div()
                         .flex()
-                        .justify_between()
                         .items_center()
-                        .mb_3()
-                        .child(if editor.create {
-                            "New event"
-                        } else {
-                            "Edit event"
-                        })
-                        .child(button("close-editor", "×").on_click(context.listener(
-                            |app, _, window, context| {
+                        .gap_2()
+                        .pl(px(18.0))
+                        .pr(px(14.0))
+                        .pt(px(12.0))
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_size(px(12.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(p().muted))
+                                .child(if editor.create {
+                                    "New event"
+                                } else {
+                                    "Edit event"
+                                }),
+                        )
+                        .child(nav_button("close-editor", "icons/x.svg", 14.0).on_click(
+                            context.listener(|app, _, window, context| {
                                 app.close_editor();
                                 app.focus.focus(window, context);
                                 context.notify();
-                            },
-                        ))),
+                            }),
+                        )),
                 )
-                .child(field("TITLE", Input::new(&editor.title)))
                 .child(
                     div()
-                        .flex()
-                        .gap_3()
+                        .p(px(18.0))
+                        .pt(px(10.0))
+                        .child(field("TITLE", Input::new(&editor.title)))
                         .child(
                             div()
-                                .flex_1()
-                                .child(field("START DATE", Input::new(&editor.date))),
+                                .flex()
+                                .gap_3()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .child(field("START DATE", Input::new(&editor.date))),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .child(field("END DATE", Input::new(&editor.end_date))),
+                                ),
                         )
-                        .child(
-                            div()
-                                .flex_1()
-                                .child(field("END DATE", Input::new(&editor.end_date))),
-                        ),
-                )
-                .when(!editor.all_day, |element| {
-                    element.child(
-                        div()
-                            .flex()
-                            .gap_3()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .child(field("START", Input::new(&editor.start))),
-                            )
-                            .child(div().flex_1().child(field("END", Input::new(&editor.end)))),
-                    )
-                })
-                .child(
-                    toggle(if editor.all_day {
-                        "☑  All day"
-                    } else {
-                        "□  All day"
-                    })
-                    .mb_3()
-                    .on_click(context.listener(|app, _, _, context| {
-                        if let Some(editor) = &mut app.editor {
-                            editor.all_day = !editor.all_day;
-                        }
-                        context.notify();
-                    })),
-                )
-                .child(field("LOCATION", Input::new(&editor.location)))
-                .child(field("NOTES", Input::new(&editor.description)))
-                .child(if editor.create {
-                    field(
-                        "CALENDAR",
-                        div().children(calendars.iter().map(|calendar| {
-                            let key = calendar.key.clone();
-                            let chosen = calendar.key == editor.calendar_key;
-                            calendar_toggle(
-                                SharedString::from(format!("pick-{key}")),
-                                calendar.summary.clone().into(),
-                                calendar.color,
-                                chosen,
-                            )
-                            .on_click(context.listener(
-                                move |app, _, _, context| {
-                                    if let Some(editor) = &mut app.editor {
-                                        editor.calendar_key = key.clone();
-                                    }
-                                    context.notify();
-                                },
-                            ))
-                        })),
-                    )
-                } else {
-                    field(
-                        "CALENDAR",
-                        div().child(self.calendar_label(&editor.base.calendar_id)),
-                    )
-                })
-                .when(
-                    self.snapshot.recurring.contains(&editor.base.event_id),
-                    |element| element.child(note(RECURRING_NOTE, p().muted)),
-                )
-                .when_some(editor.status.clone(), |element, status| {
-                    element.child(note(
-                        status,
-                        if saving { p().muted } else { p().destructive },
-                    ))
-                })
-                .child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .mt_2()
-                        .when(!editor.create, |element| {
-                            let event = editor.base.clone();
+                        .when(!editor.all_day, |element| {
                             element.child(
-                                button("delete-event", "Delete")
-                                    .h(px(32.0))
-                                    .text_color(rgb(p().destructive))
-                                    .mr_auto()
-                                    .on_click(context.listener(move |app, _, _, context| {
-                                        app.delete_event(event.clone(), context)
-                                    })),
+                                div()
+                                    .flex()
+                                    .gap_3()
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .child(field("START", Input::new(&editor.start))),
+                                    )
+                                    .child(
+                                        div().flex_1().child(field("END", Input::new(&editor.end))),
+                                    ),
                             )
                         })
                         .child(
-                            button("save-event", if saving { "Saving…" } else { "Save" })
-                                .h(px(32.0))
-                                .ml_auto()
-                                .bg(rgb(p().accent))
-                                .text_color(rgb(p().accent_foreground))
-                                .rounded_lg()
+                            all_day_toggle.on_click(context.listener(|app, _, _, context| {
+                                if let Some(editor) = &mut app.editor {
+                                    editor.all_day = !editor.all_day;
+                                }
+                                context.notify();
+                            })),
+                        )
+                        .child(field("LOCATION", Input::new(&editor.location)))
+                        .child(field("NOTES", Input::new(&editor.description)))
+                        .child(if editor.create {
+                            field(
+                                "CALENDAR",
+                                div().children(calendars.iter().map(|calendar| {
+                                    let key = calendar.key.clone();
+                                    let chosen = calendar.key == editor.calendar_key;
+                                    calendar_toggle(
+                                        SharedString::from(format!("pick-{key}")),
+                                        calendar.summary.clone().into(),
+                                        calendar.color,
+                                        chosen,
+                                    )
+                                    .on_click(
+                                        context.listener(move |app, _, _, context| {
+                                            if let Some(editor) = &mut app.editor {
+                                                editor.calendar_key = key.clone();
+                                            }
+                                            context.notify();
+                                        }),
+                                    )
+                                })),
+                            )
+                        } else {
+                            field(
+                                "CALENDAR",
+                                div().child(self.calendar_label(&editor.base.calendar_id)),
+                            )
+                        })
+                        .when(
+                            self.snapshot.recurring.contains(&editor.base.event_id),
+                            |element| element.child(note(RECURRING_NOTE, p().muted)),
+                        )
+                        .when_some(editor.status.clone(), |element, status| {
+                            element.child(note(
+                                status,
+                                if saving { p().muted } else { p().destructive },
+                            ))
+                        }),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px(px(18.0))
+                        .py(px(12.0))
+                        .border_t_1()
+                        .border_color(rgb(p().border))
+                        .when(!editor.create, |element| {
+                            let event = editor.base.clone();
+                            element.child(
+                                danger_button("delete-event", "Delete").mr_auto().on_click(
+                                    context.listener(move |app, _, _, context| {
+                                        app.delete_event(event.clone(), context)
+                                    }),
+                                ),
+                            )
+                        })
+                        .child(button("cancel-editor", "Cancel").ml_auto().on_click(
+                            context.listener(|app, _, window, context| {
+                                app.close_editor();
+                                app.focus.focus(window, context);
+                                context.notify();
+                            }),
+                        ))
+                        .child(
+                            primary_button("save-event", if saving { "Saving…" } else { "Save" })
                                 .when(saving, |element| element.opacity(0.6))
                                 .on_click(
                                     context.listener(|app, _, _, context| app.save_editor(context)),

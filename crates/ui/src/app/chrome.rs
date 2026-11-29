@@ -88,26 +88,7 @@ impl Shell {
                         element.bg(rgb(palette.sidebar_accent))
                     })
                     .hover(|style| style.bg(rgb(palette.sidebar_accent)))
-                    .child(
-                        div()
-                            .relative()
-                            .size(px(20.0))
-                            .child(
-                                svg()
-                                    .path(brand::TILE)
-                                    .size(px(20.0))
-                                    .text_color(rgb(palette.foreground)),
-                            )
-                            .child(
-                                svg()
-                                    .path(brand::SUN)
-                                    .absolute()
-                                    .top_0()
-                                    .left_0()
-                                    .size(px(20.0))
-                                    .text_color(rgb(SUNLIGHT)),
-                            ),
-                    )
+                    .child(brand::mark(20.0, palette.foreground))
                     .on_click(context.listener(|app, _, window, context| {
                         app.open_settings("general", window, context)
                     })),

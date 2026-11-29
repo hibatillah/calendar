@@ -43,9 +43,9 @@ jobs:
       - name: Desktop watcher checks
         run: bash scripts/test-dev-desktop.sh
       - name: Tests including GPUI interactions
-        run: bash scripts/cargo.sh test --locked --workspace --features calendar-desktop/ui-tests
+        run: bash scripts/cargo.sh test --locked --workspace --features brief-ui/ui-tests
       - name: Clippy
-        run: bash scripts/cargo.sh clippy --locked --workspace --all-targets --features calendar-desktop/ui-tests '--' '-D' warnings
+        run: bash scripts/cargo.sh clippy --locked --workspace --all-targets --features brief-ui/ui-tests '--' '-D' warnings
 
   windows-desktop:
     name: Windows installer and portable build
@@ -64,11 +64,6 @@ jobs:
         with:
           shared-key: windows-release
       - name: Build release and package portable application
-        # The OAuth client is compiled in only for builds from main (the release); pull-request artifacts carry no credentials.
-        # Missing secrets give empty values and a build that reports sign-in as not configured.
-        env:
-          GOOGLE_CLIENT_ID: ${{ github.event_name == 'push' && secrets.GOOGLE_CLIENT_ID || '' }}
-          GOOGLE_CLIENT_SECRET: ${{ github.event_name == 'push' && secrets.GOOGLE_CLIENT_SECRET || '' }}
         run: bash scripts/package-windows.sh
       - uses: actions/setup-dotnet@v4
         with:
@@ -92,10 +87,10 @@ jobs:
           path: dist/msi-*.log
       - uses: actions/upload-artifact@v4
         with:
-          name: calendar-windows-x64-${{ github.sha }}
+          name: brief-windows-x64-${{ github.sha }}
           path: |
-            dist/calendar-windows-x64.zip
-            dist/calendar-windows-x64.msi
+            dist/brief-windows-x64.zip
+            dist/brief-windows-x64.msi
           if-no-files-found: error
           retention-days: 14
           overwrite: true

@@ -1,7 +1,7 @@
 //! What the tray shows, as plain strings built from the cache: pure, so it is tested without Windows.
 
-use calendar_core::CalendarEvent;
-use calendar_sync::CachedEvent;
+use brief_calendar::CalendarEvent;
+use brief_sync::CachedEvent;
 use chrono::{DateTime, TimeZone, Utc};
 
 const TITLE_LIMIT: usize = 40;
@@ -87,7 +87,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use calendar_core::CalendarEvent;
+    use brief_calendar::CalendarEvent;
     use chrono::{FixedOffset, TimeZone};
 
     fn zone() -> FixedOffset {
@@ -101,7 +101,7 @@ mod tests {
     fn cached(title: &str, start: DateTime<Utc>, end: DateTime<Utc>, all_day: bool) -> CachedEvent {
         CachedEvent {
             account_id: "account".into(),
-            google: calendar_google::GoogleEvent {
+            google: brief_google::GoogleEvent {
                 event: CalendarEvent {
                     event_id: title.into(),
                     calendar_id: "calendar".into(),

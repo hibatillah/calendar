@@ -1,0 +1,81 @@
+//! Credential Manager backend: generic credentials persisted for the local machine user.
+
+use super::VaultError;
+use std::{ffi::OsStr, os::windows::ffi::OsStrExt, ptr, slice};
+use windows::{
+    Win32::Security::Credentials::{
+        CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredDeleteW, CredFree,
+        CredReadW, CredWriteW,
+    },
+    core::{HRESULT, PCWSTR, PWSTR},
+};
+
+const ERROR_NOT_FOUND: u32 = 1168;
+
+fn wide(value: &str) -> Vec<u16> {
+    OsStr::new(value).encode_wide().chain([0]).collect()
+}
+
+pub fn write(target: &str, user: &str, blob: &[u8]) -> Result<(), VaultError> {
+    let mut target = wide(target);
+    let mut user = wide(user);
+    let mut blob = blob.to_vec();
+    let credential = CREDENTIALW {
+        Type: CRED_TYPE_GENERIC,
+        TargetName: PWSTR(target.as_mut_ptr()),
+        CredentialBlobSize: u32::try_from(blob.len()).map_err(|_| VaultError)?,
+        CredentialBlob: blob.as_mut_ptr(),
+        Persist: CRED_PERSIST_LOCAL_MACHINE,
+        UserName: PWSTR(user.as_mut_ptr()),
+        ..Default::default()
+    };
+    // SAFETY: every pointer in `credential` points into a local that outlives the call.
+    let result = unsafe { CredWriteW(&credential, 0) };
+
+    result.map_err(|_| VaultError)
+}
+
+pub fn read(target: &str) -> Result<Option<Vec<u8>>, VaultError> {
+    let target = wide(target);
+    let mut found: *mut CREDENTIALW = ptr::null_mut();
+    // SAFETY: `target` is NUL-terminated and `found` is a valid out pointer.
+    let read = unsafe { CredReadW(PCWSTR(target.as_ptr()), CRED_TYPE_GENERIC, None, &mut found) };
+    if let Err(error) = read {
+        return if error.code() == HRESULT::from_win32(ERROR_NOT_FOUND) {
+            Ok(None)
+        } else {
+            Err(VaultError)
+        };
+    }
+
+    // SAFETY: on success `found` points to a credential whose blob is `CredentialBlobSize` bytes;
+    // the copy is made before the buffer is released.
+    let blob = unsafe {
+        let credential = &*found;
+        let blob = if credential.CredentialBlob.is_null() {
+            Vec::new()
+        } else {
+            slice::from_raw_parts(
+                credential.CredentialBlob,
+                credential.CredentialBlobSize as usize,
+            )
+            .to_vec()
+        };
+        CredFree(found.cast());
+
+        blob
+    };
+
+    Ok(Some(blob))
+}
+
+pub fn delete(target: &str) -> Result<(), VaultError> {
+    let target = wide(target);
+    // SAFETY: `target` is NUL-terminated.
+    let result = unsafe { CredDeleteW(PCWSTR(target.as_ptr()), CRED_TYPE_GENERIC, None) };
+
+    match result {
+        Err(error) if error.code() != HRESULT::from_win32(ERROR_NOT_FOUND) => Err(VaultError),
+        _ => Ok(()),
+    }
+}

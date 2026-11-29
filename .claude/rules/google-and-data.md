@@ -1,7 +1,7 @@
 ---
 paths:
-  - "crates/desktop/src/service.rs"
-  - "crates/calendar-core/**/*.rs"
+  - "crates/ui/src/service.rs"
+  - "crates/calendar/**/*.rs"
 ---
 
 # Google and persistence

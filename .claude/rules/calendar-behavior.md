@@ -1,8 +1,8 @@
 ---
 paths:
-  - "crates/desktop/src/**/*.rs"
-  - "crates/calendar-core/**/*.rs"
-  - "crates/calendar-layout/**/*.rs"
+  - "crates/ui/src/**/*.rs"
+  - "crates/calendar/**/*.rs"
+  - "crates/calendar/**/*.rs"
 ---
 
 # Calendar behavior

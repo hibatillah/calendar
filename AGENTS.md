@@ -1,6 +1,6 @@
-# Calendar
+# Brief
 
-Windows-only GPUI Google Calendar client that talks to Google directly; there is no backend, web or mobile app.
+Windows-only GPUI Google Calendar and Gmail client that talks to Google directly; there is no backend, web or mobile app.
 
 - Before changing code, read [CONTRIBUTING.md](CONTRIBUTING.md) for module ownership, naming, testing and logging conventions.
 - For cross-layer changes, read [docs/architecture.md](docs/architecture.md). For Google integration, also read [docs/google.md](docs/google.md).
@@ -14,8 +14,8 @@ Windows-only GPUI Google Calendar client that talks to Google directly; there is
 
 | Agent | Area |
 | --- | --- |
-| `sync-engineer` | `crates/calendar-google`, `crates/calendar-sync`, `crates/calendar-core`, `crates/desktop/src/service.rs` |
-| `desktop-engineer` | `crates/desktop` except `service.rs`, `crates/calendar-layout`, `assets/`, `installer/`, `scripts/`, `.github/`, theme and `DESIGN.md` |
+| `sync-engineer` | `crates/google`, `crates/sync`, `crates/calendar` (except `layout`), `crates/mail`, `crates/model`, `crates/platform`, `crates/ui/src/service.rs` |
+| `desktop-engineer` | `crates/ui` except `service.rs`, `crates/calendar/src/layout.rs`, `crates/tray`, `assets/`, `installer/`, `scripts/`, `.github/`, theme and `DESIGN.md` |
 | `calendar-sync-reviewer` | read-only review of OAuth, multi-account isolation, sync, cache and write changes |
 | `desktop-interaction-reviewer` | read-only review of GPUI interaction, header, sidebar, popover, settings and tray changes |
 

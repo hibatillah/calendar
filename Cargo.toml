@@ -1,16 +1,22 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
-default-members = ["crates/desktop"]
+default-members = ["crates/ui"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.88"
+license = "MIT"
 publish = false
 
 [workspace.dependencies]
-calendar-core = { path = "crates/calendar-core" }
-calendar-layout = { path = "crates/calendar-layout" }
+brief-calendar = { path = "crates/calendar" }
+brief-google = { path = "crates/google" }
+brief-mail = { path = "crates/mail" }
+brief-model = { path = "crates/model" }
+brief-platform = { path = "crates/platform" }
+brief-sync = { path = "crates/sync" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 chrono = { version = "0.4", features = ["serde"] }

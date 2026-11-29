@@ -3,17 +3,17 @@ set -euo pipefail
 source "$(dirname -- "${BASH_SOURCE[0]}")/shell-common.sh"
 
 test_root="$(mktemp -d)"
-trap 'rm -f -- "$test_root/crates/desktop/src/main.rs" "$test_root/.local/cache"; rmdir -- "$test_root/crates/desktop/src" "$test_root/crates/desktop" "$test_root/crates" "$test_root/.local" "$test_root"' EXIT
-mkdir -p "$test_root/crates/desktop/src" "$test_root/.local"
+trap 'rm -f -- "$test_root/crates/ui/src/main.rs" "$test_root/.local/cache"; rmdir -- "$test_root/crates/ui/src" "$test_root/crates/ui" "$test_root/crates" "$test_root/.local" "$test_root"' EXIT
+mkdir -p "$test_root/crates/ui/src" "$test_root/.local"
 original_snapshot="$(source_snapshot "$test_root")"
 printf 'ignored' > "$test_root/.local/cache"
 [[ "$(source_snapshot "$test_root")" == "$original_snapshot" ]]
-printf 'fn main() {}' > "$test_root/crates/desktop/src/main.rs"
+printf 'fn main() {}' > "$test_root/crates/ui/src/main.rs"
 added_snapshot="$(source_snapshot "$test_root")"
 [[ "$added_snapshot" != "$original_snapshot" ]]
-printf 'fn main() { println!("changed"); }' > "$test_root/crates/desktop/src/main.rs"
+printf 'fn main() { println!("changed"); }' > "$test_root/crates/ui/src/main.rs"
 [[ "$(source_snapshot "$test_root")" != "$added_snapshot" ]]
-rm -- "$test_root/crates/desktop/src/main.rs"
+rm -- "$test_root/crates/ui/src/main.rs"
 [[ "$(source_snapshot "$test_root")" == "$original_snapshot" ]]
 printf 'Bash watcher snapshot checks passed.\n'
 

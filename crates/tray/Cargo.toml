@@ -1,12 +1,18 @@
 [package]
-name = "calendar-tray"
+name = "brief-tray"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "brief"
+path = "src/main.rs"
 
 [dependencies]
-calendar-core.workspace = true
-calendar-google = { path = "../calendar-google" }
-calendar-sync = { path = "../calendar-sync" }
+brief-calendar.workspace = true
+brief-google.workspace = true
+brief-platform.workspace = true
+brief-sync.workspace = true
 chrono.workspace = true
 chrono-tz.workspace = true
 tracing.workspace = true

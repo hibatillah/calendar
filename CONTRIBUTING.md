@@ -4,19 +4,21 @@ Keep identifiers explicit: `event_id`, `calendar_id`, `operation_id`. Use Rust f
 
 After the initial repository bootstrap, make every change on a feature branch and open a pull request into `main`. Let CI finish and resolve failures before merging. Do not push changes directly to `main`. Creating a PR does not authorize merging it.
 
-Calendar is a Windows-only desktop app that talks to Google Calendar directly. There is no backend, web or mobile client. See [architecture](docs/architecture.md) for the layout. Sync and event writes are tested against fakes only; live behavior with a real Google account is not yet verified.
+Brief is a Windows-only desktop app (Calendar and Mail) that talks to Google directly. There is no backend, web or mobile client. See [architecture](docs/architecture.md) for the layout. Sync and event writes are tested against fakes only; live behavior with a real Google account is not yet verified.
 
 ## Where changes belong
 
-- `crates/calendar-core`: domain types, validation and time rules. No GUI, HTTP or database dependency.
-- `crates/calendar-layout`: pure event placement and overlapping-column calculation.
-- `crates/desktop/src/app.rs`: state and lifecycle; `crates/desktop/src/app/`: views, editor, gestures, write overlay and controls.
-- `crates/tray`: the always-running `calendar-tray.exe` (tray icon, menu, idle sync). No GPUI. It only starts the UI process and reads the cache.
-- `crates/desktop/src/platform.rs`: window placement and focusing an existing window. Keep Windows imports behind target gates.
-- `crates/desktop/src/service.rs` and `service/`: bridge between the UI and background work (commands, sync thread, sign-in and disconnect threads, snapshots). Network, database and credential-vault work never runs on the UI thread. Tests use an in-memory cache, a fake HTTP server and a test-owned Credential Manager service.
-- `crates/calendar-sync/src/logging.rs`: local file logger shared by both processes. Nothing is sent anywhere except to Google.
-- `crates/calendar-google`: Google OAuth (PKCE, loopback), token refresh, Calendar REST client and Google-to-core mapping. Blocking HTTP; no GUI, storage or async runtime. Tests use a local fake HTTP server.
-- `crates/calendar-sync`: SQLite cache, sync tokens, write journal, sync engine, poll schedule and the Windows credential vault. Blocking; no GUI or async runtime. Tests use in-memory SQLite, a fake HTTP server and a test-owned Credential Manager service. All storage code lives here.
+- `crates/model`: shared account, module and colour types. No GUI, HTTP or storage.
+- `crates/calendar`: domain types, validation and time rules, plus `layout` (pure event placement and overlapping columns). No GUI, HTTP or database dependency.
+- `crates/mail`: mail domain: message summaries, folders, the reader render model (blocks and spans, never raw HTML) and list/search rules. No GUI, HTTP or storage.
+- `crates/platform`: data folder, settings file, local logger, instance mutexes and the credential vault (Windows Credential Manager, in-memory stand-in elsewhere). Keep Windows code behind target gates.
+- `crates/ui/src/app.rs`: the root `Shell` (module switch, Settings dialog, first run); `crates/ui/src/app/`: one file per part (chrome, sidebar, settings, accounts, first_run, mailbox, compose, calendar views, editor, gestures, writes). `crates/ui/src/mail/`: mail view state and the `MailSource` trait. `theme.rs`: Monochrome palette; `widgets.rs`: shared elements; `demo.rs`: sample data for `--demo`.
+- `crates/tray`: the always-running `brief.exe` (tray icon, menu, idle sync). No GPUI. It only starts the UI process and reads the cache.
+- `crates/ui/src/platform.rs`: window placement and focusing an existing window. Keep Windows imports behind target gates.
+- `crates/ui/src/service.rs` and `service/`: bridge between the UI and background work (commands, sync thread, sign-in and disconnect threads, snapshots). Network, database and credential-vault work never runs on the UI thread. Tests use an in-memory cache, a fake HTTP server and a test-owned Credential Manager service.
+- `crates/platform/src/logging.rs`: local file logger shared by both processes. Nothing is sent anywhere except to Google.
+- `crates/google`: Google OAuth (PKCE, loopback), token refresh, Calendar REST client and Google-to-core mapping. Blocking HTTP; no GUI, storage or async runtime. Tests use a local fake HTTP server.
+- `crates/sync`: SQLite cache, sync tokens, write journal, sync engine, poll schedule and the Windows credential vault. Blocking; no GUI or async runtime. Tests use in-memory SQLite, a fake HTTP server and a test-owned Credential Manager service. All storage code lives here.
 
 ## Testing
 
@@ -30,7 +32,7 @@ Event writes need these manual checks with a real account (none done yet): creat
 
 ## Logs and privacy
 
-Log meaningful state changes with `action`, object/operation IDs and outcome. Never log OAuth credentials, tokens, full API requests, or event content. Logs go to `%LOCALAPPDATA%\Calendar\logs\calendar.log` (one file plus one rotated predecessor, about 1 MB each); set `RUST_LOG` to one level (`error`, `warn`, `info`, `debug`, `trace`; default `info`) and `CALENDAR_LOG_DIR` to select another local directory. Cache/journal files contain event content; logs are diagnostics, not an audit backup.
+Log meaningful state changes with `action`, object/operation IDs and outcome. Never log OAuth credentials, tokens, full API requests, or event content. Logs go to `%LOCALAPPDATA%\Brief\logs\calendar.log` (one file plus one rotated predecessor, about 1 MB each); set `RUST_LOG` to one level (`error`, `warn`, `info`, `debug`, `trace`; default `info`) and `BRIEF_LOG_DIR` to select another local directory. Cache/journal files contain event content; logs are diagnostics, not an audit backup.
 
 Nothing leaves the machine except calls to Google; there is no remote logging or analytics. Instrument async operations with `#[tracing::instrument(skip_all)]` so event bodies and tokens never become span attributes.
 
@@ -47,13 +49,15 @@ Rust and GPUI for the app, SQLite for the local cache, Cargo for builds. See [ar
 ```text
 calendar/
 |-- crates/
-|   |-- desktop/          GPUI calendar UI (calendar-desktop.exe)
-|   |-- tray/             tray icon, menu and idle sync (calendar-tray.exe)
-|   |-- calendar-core/    Event and time rules
-|   |-- calendar-google/  Google OAuth, Calendar REST client, mapping
-|   |-- calendar-sync/    SQLite cache, sync engine and schedule, credential vault
-|   `-- calendar-layout/  Event placement and overlap calculations
-|-- assets/fonts/         Bundled Inter
+|   |-- ui/               GPUI app: Calendar, Mail, Settings (brief-ui.exe)
+|   |-- tray/             tray icon, menu and idle sync (brief.exe)
+|   |-- calendar/         Event and time rules, event layout
+|   |-- mail/             Mail domain and render model
+|   |-- model/            Shared account and module types
+|   |-- platform/         Paths, settings, logging, instances, credential vault
+|   |-- google/           Google OAuth, Calendar REST client, mapping
+|   `-- sync/             SQLite cache, sync engine and schedule
+|-- assets/brand/         Logo marks (tile and sun)
 |-- installer/windows/    WiX MSI authoring
 |-- scripts/              Bash entry points (build, relaunch, watch, package)
 |-- docs/                 Architecture, Google setup
@@ -66,7 +70,7 @@ calendar/
 
 Use Bash entry points from Git Bash on Windows. Builds require Rust's MSVC toolchain, Visual Studio C++ Build Tools and the Windows SDK. All scripts are plain Bash; there are no PowerShell helpers. `scripts/cargo.sh` selects the `stable-x86_64-pc-windows-msvc` toolchain explicitly so Git's `link.exe` is never used; run Cargo through it. Process control and ZIP creation call `cmd.exe`/`powershell.exe` inline.
 
-WSL runs Linux binaries, not the Windows desktop build. The shared crates (`calendar-core`, `calendar-layout`) build and test on Linux; `calendar-desktop` needs Windows.
+WSL runs Linux binaries, not the Windows desktop build. The shared crates and `brief-ui` compile and `cargo check` on Linux (the vault and instance mutexes have in-memory stand-ins); the tray and anything native still needs Windows.
 
 ```bash
 bash scripts/start.sh
@@ -86,23 +90,23 @@ Run commands from the repository root. State goes into ignored `.local/`; logs g
 
 ```bash
 bash scripts/cargo.sh fmt --all '--' --check
-bash scripts/cargo.sh test --workspace --features calendar-desktop/ui-tests
-bash scripts/cargo.sh clippy --workspace --all-targets --features calendar-desktop/ui-tests '--' '-D' warnings
+bash scripts/cargo.sh test --workspace --features brief-ui/ui-tests
+bash scripts/cargo.sh clippy --workspace --all-targets --features brief-ui/ui-tests '--' '-D' warnings
 ```
 
 GPUI tests run against a test window, without operating your desktop. Native appearance, tray placement and pointer hit targets still need runtime inspection. Run `bash scripts/test-dev-desktop.sh` for watcher checks. Validate shell syntax with `bash -n scripts/<name>.sh`.
 
 ## Packaging and CI
 
-GitHub Actions runs shell checks and Rust checks (format, tests including GPUI interactions, Clippy) on Windows for every pull request. PRs into `main` also build the release executable, a portable ZIP and an MSI, then install and uninstall the MSI on the disposable runner. The result is uploaded as `calendar-windows-x64-<commit>` for 14 days.
+GitHub Actions runs shell checks and Rust checks (format, tests including GPUI interactions, Clippy) on Windows for every pull request. PRs into `main` also build the release executable, a portable ZIP and an MSI, then install and uninstall the MSI on the disposable runner. The result is uploaded as `brief-windows-x64-<commit>` for 14 days.
 
-The MSI installs `calendar-tray.exe` and `calendar-desktop.exe` side by side in Program Files (the tray starts the window from its own folder), creates Start-menu and desktop shortcuts that run `Run-Calendar.cmd` (starts the tray, then opens the window; a second copy of either exits or focuses the first), and registers with Windows Settings → Apps. Install, upgrade and uninstall close a running tray or window first (WiX `CloseApplication`). There is no start-with-Windows entry yet. Data lives under `%LOCALAPPDATA%\Calendar` (cache, `preferences.json`, logs); uninstall preserves it and the Credential Manager entries, so disconnect accounts in Settings first to revoke access. The portable ZIP holds the same two executables and runs with `Run-Calendar.cmd`. Both are unsigned previews and contain no calendar cache.
+The MSI installs `brief.exe` and `brief-ui.exe` side by side in Program Files (the tray starts the window from its own folder), creates Start-menu and desktop shortcuts that run `Run-Calendar.cmd` (starts the tray, then opens the window; a second copy of either exits or focuses the first), and registers with Windows Settings → Apps. Install, upgrade and uninstall close a running tray or window first (WiX `CloseApplication`). There is no start-with-Windows entry yet. Data lives under `%LOCALAPPDATA%\Brief` (cache, `preferences.json`, logs); uninstall preserves it and the Credential Manager entries, so disconnect accounts in Settings first to revoke access. The portable ZIP holds the same two executables and runs with `Run-Calendar.cmd`. Both are unsigned previews and contain no calendar cache.
 
-Google sign-in credentials are compiled in at build time from `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` ([setup](docs/google.md)). CI embeds the repository secrets of those names only for builds from `main` (the release); pull-request artifacts are built without them. A build without them still succeeds and reports that sign-in is not configured. The scripts never print the values; keep `set -x` and verbose Cargo output away from the release build.
+Google sign-in uses the user's own OAuth client, entered in Settings > Google access (client ID in `settings.json`, client secret in Windows Credential Manager). No credentials are compiled in, and CI needs no repository secrets for the build. See [setup](docs/google.md).
 
 MSI authoring is in `installer/windows/Calendar.wxs`. Install .NET SDK 8, then `dotnet tool install --global wix --version 6.0.2` and `wix extension add --global WixToolset.UI.wixext/6.0.2` and `wix extension add --global WixToolset.Util.wixext/6.0.2`. After building the executable, run `bash scripts/package-windows.sh` and `bash scripts/package-msi.sh --version 1.10.1`. Use increasing three-part MSI versions for upgrades; CI derives its version from UTC year/month/minute-of-month. `scripts/test-msi.sh` installs and uninstalls only in disposable CI runners.
 
-Every push to `main` runs `.github/workflows/release.yml`, which reuses CI at the merged commit (inheriting the repository secrets), then publishes a draft GitHub Release (`preview-<run number>`) with the ZIP, MSI and `SHA256SUMS.txt` and marks it as a prerelease. Release notes use GitHub's generated PR notes and `.github/release.yml` categories.
+Every push to `main` runs `.github/workflows/release.yml`, which reuses CI at the merged commit , then publishes a draft GitHub Release (`preview-<run number>`) with the ZIP, MSI and `SHA256SUMS.txt` and marks it as a prerelease. Release notes use GitHub's generated PR notes and `.github/release.yml` categories.
 
 ## Agent instructions
 

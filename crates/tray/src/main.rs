@@ -3,18 +3,21 @@
 //! starts on demand; while it runs it owns syncing and this process only re-reads the cache.
 //!
 //! Threads: the main thread (Win32 message loop, tray icon) and one worker thread (the
-//! `calendar-sync` scheduler, one wake every five minutes plus "Sync now"). No timers.
+//! `brief-sync` scheduler, one wake every five minutes plus "Sync now"). No timers.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod summary;
 
-use calendar_google::{Config, Google};
-use calendar_sync::{
-    Store, Syncer, data_directory,
+use brief_google::Google;
+use brief_platform::{
     instance::{self, TRAY_INSTANCE, UI_INSTANCE},
     logging,
+    paths::data_directory,
+    vault::{GOOGLE_SERVICE, Vault},
+};
+use brief_sync::{
+    Store, Syncer, google_config,
     scheduler::{self, Message, Mode},
-    vault::{SERVICE, Vault},
 };
 use chrono::{Duration, Utc};
 use chrono_tz::Tz;
@@ -33,7 +36,7 @@ use windows::Win32::{
     },
 };
 
-const UI_EXECUTABLE: &str = "calendar-desktop.exe";
+const UI_EXECUTABLE: &str = "brief-ui.exe";
 /// How far ahead the "Next" item looks into the cache.
 const LOOKAHEAD: Duration = Duration::days(14);
 
@@ -57,7 +60,7 @@ fn main() {
     let (sender, messages) = mpsc::channel();
     let worker_summary = summary.clone();
     std::thread::Builder::new()
-        .name("calendar-tray-sync".into())
+        .name("brief-tray-sync".into())
         .spawn(move || run_worker(&messages, &worker_summary, main_thread))
         .expect("spawn tray sync thread");
 
@@ -80,7 +83,7 @@ fn main() {
     ]);
     let tray = built.map_err(|error| error.to_string()).and_then(|()| {
         TrayIconBuilder::new()
-            .with_tooltip("Calendar")
+            .with_tooltip("Brief")
             .with_icon(icon().map_err(|error| error.to_string())?)
             .with_menu(Box::new(menu))
             .with_menu_on_left_click(false)
@@ -167,8 +170,8 @@ fn run_worker(messages: &mpsc::Receiver<Message>, summary: &SharedSummary, main_
         Ok(store) => store,
         Err(error) => return tracing::error!(action = "tray_cache_unavailable", %error),
     };
-    let vault = Vault::new(SERVICE);
-    let mut syncer = Config::from_environment().map(|config| Syncer::new(Google::new(config)));
+    let vault = Vault::new(GOOGLE_SERVICE);
+    let mut syncer = google_config().map(|config| Syncer::new(Google::new(config)));
     let mut last_synced = None;
 
     scheduler::run(Mode::TrayIdle, messages, || {

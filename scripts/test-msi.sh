@@ -9,7 +9,7 @@ if [[ "${CI:-}" != "true" ]]; then
     exit 1
 fi
 
-installer="$(cygpath -w "$PWD/dist/calendar-windows-x64.msi")"
+installer="$(cygpath -w "$PWD/dist/brief-windows-x64.msi")"
 installation_directory="$(cygpath -u "$PROGRAMFILES")/Calendar"
 menu_directory="$(cygpath -u "$PROGRAMDATA")/Microsoft/Windows/Start Menu/Programs/Calendar"
 data_directory="$(cygpath -u "$LOCALAPPDATA")/Calendar"
@@ -33,7 +33,7 @@ trap cleanup EXIT
 run_installer /i msi-install.log
 installed=true
 
-for file in calendar-desktop.exe calendar-tray.exe Run-Calendar.cmd; do
+for file in brief-ui.exe brief.exe Run-Calendar.cmd; do
     [[ -f "$installation_directory/$file" ]] || { printf 'Missing installed file: %s\n' "$file" >&2; exit 1; }
 done
 
@@ -44,7 +44,7 @@ done
 run_installer /x msi-uninstall.log
 installed=false
 
-for file in calendar-desktop.exe calendar-tray.exe; do
+for file in brief-ui.exe brief.exe; do
     [[ ! -f "$installation_directory/$file" ]] || { printf 'Uninstall left %s behind.\n' "$file" >&2; exit 1; }
 done
 [[ ! -f "$menu_directory/Calendar.lnk" ]] || { printf 'Uninstall left its Start menu shortcut behind.\n' >&2; exit 1; }

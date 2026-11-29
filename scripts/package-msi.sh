@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build dist/calendar-windows-x64.msi from the staged portable package. Usage: package-msi.sh [--version 1.2.3]
+# Build dist/brief-windows-x64.msi from the staged portable package. Usage: package-msi.sh [--version 1.2.3]
 set -euo pipefail
 source "$(dirname -- "${BASH_SOURCE[0]}")/shell-common.sh"
 cd -- "$repository_root"
@@ -15,7 +15,7 @@ if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
     exit 1
 fi
 
-package_directory="dist/calendar-windows-x64"
+package_directory="dist/brief-windows-x64"
 
 if [[ ! -d "$package_directory" ]]; then
     bash "$script_directory/package-windows.sh"
@@ -33,5 +33,5 @@ MSYS2_ARG_CONV_EXCL='*' wix build installer/windows/Calendar.wxs -arch x64 -ext 
     -d "ProductVersion=$version" \
     -d "LicensePath=$(cygpath -w "$PWD/$license_path")" \
     -d "PackagePath=$(cygpath -w "$PWD/$package_directory")" \
-    -o dist/calendar-windows-x64.msi
-printf 'Created dist/calendar-windows-x64.msi (%s).\n' "$version"
+    -o dist/brief-windows-x64.msi
+printf 'Created dist/brief-windows-x64.msi (%s).\n' "$version"

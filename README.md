@@ -1,6 +1,6 @@
-# Calendar
+# Brief
 
-A lightweight Google Calendar client for Windows, built with Rust and GPUI.
+A lightweight Google Calendar and Gmail client for Windows, built with Rust and GPUI.
 
 Bring your Google calendars together, plan your week, and keep upcoming events close at hand from the system tray. The app talks to Google Calendar directly from your machine; there is no server component.
 
@@ -13,13 +13,14 @@ Bring your Google calendars together, plan your week, and keep upcoming events c
 - Create and edit events; drag or resize events with immediate visual feedback.
 - View previously loaded events offline.
 - Check upcoming events from the Windows tray.
+- Mail: merged and per-account inboxes, reader, search, compose. The Mail screens are built against sample data (`brief-ui --demo`); Gmail sync is not implemented yet.
 
 ## Project status
 
-Calendar is in active development and Windows is the only supported platform. It installs two small programs: `calendar-tray.exe` (tray icon and background sync, always running) and `calendar-desktop.exe` (the window, which exits when closed). Sync and event editing are tested against fake servers only and have not yet been verified with a real Google account; see [architecture](docs/architecture.md).
+Calendar is in active development and Windows is the only supported platform. It installs two small programs: `brief.exe` (tray icon and background sync, always running) and `brief-ui.exe` (the window, which exits when closed). Sync and event editing are tested against fake servers only and have not yet been verified with a real Google account; see [architecture](docs/architecture.md).
 
-Sign-in needs a Google OAuth client compiled into the app; to build with your own, follow [setup](docs/google.md). Releases are unsigned. See [Contributing](CONTRIBUTING.md) for build, test and packaging instructions.
+Sign-in needs a Google OAuth client of your own: create a Desktop app client and paste its ID and secret in Settings > Google access ([setup](docs/google.md)). Nothing is compiled in. To look at every screen without a Google account, run `brief-ui --demo` (or `--demo=reconnect`, `--first-run`, `--mail`, `--settings=google`). Releases are unsigned. See [Contributing](CONTRIBUTING.md) for build, test and packaging instructions.
 
 ## License
 
-[MIT](LICENSE). Bundled fonts retain their included licenses.
+[MIT](LICENSE). The UI uses the Windows system font; no fonts are bundled.

@@ -1,6 +1,6 @@
 ---
 name: sync-engineer
-description: "Use proactively for ANY change under crates/calendar-google, crates/calendar-sync, crates/calendar-core or crates/desktop/src/service.rs: Google OAuth (PKCE, loopback), the Calendar REST client, the SQLite cache, syncToken sync and scheduler, the token vault, the UI service bridge, and time and identifier rules. Not for views, tray or packaging."
+description: "Use proactively for ANY change under crates/google, crates/sync, crates/calendar or crates/ui/src/service.rs: Google OAuth (PKCE, loopback), the Calendar REST client, the SQLite cache, syncToken sync and scheduler, the token vault, the UI service bridge, and time and identifier rules. Not for views, tray or packaging."
 model: sonnet
 effort: high
 color: green

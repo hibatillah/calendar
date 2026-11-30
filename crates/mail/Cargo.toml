@@ -8,3 +8,4 @@ license.workspace = true
 brief-model.workspace = true
 chrono.workspace = true
 serde.workspace = true
+base64 = "0.22"

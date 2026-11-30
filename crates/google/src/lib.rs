@@ -5,6 +5,7 @@
 
 mod api;
 mod auth;
+mod gmail;
 mod mapping;
 mod sign_in;
 #[cfg(test)]
@@ -15,7 +16,13 @@ use serde_json::Value;
 use std::{fmt, time::Duration};
 
 pub use api::{EventQuery, EventSync};
-pub use auth::{AccessToken, Account, Credentials, Permissions, SignedIn};
+pub use auth::{
+    AccessToken, Account, Credentials, GMAIL_MODIFY_SCOPE, Permissions, SignedIn, gmail_granted,
+};
+pub use gmail::{
+    GmailBody, GmailLabel, GmailMessage, HistoryChanges, LabelNames, MailboxProfile, MessageFilter,
+    MessageRef, Sent,
+};
 pub use mapping::{Calendar, EventChange, GoogleEvent, created_event_id};
 pub use sign_in::{CancelHandle, SignIn, open_in_browser};
 
@@ -71,6 +78,11 @@ pub enum Error {
     SignInCancelled,
     TokenRejected,
     MissingRefreshToken,
+    /// The browser signed in a different Google account than the one whose access is being changed.
+    AccountMismatch,
+    /// The new consent would leave the account with less access than it already has (for example
+    /// Calendar without the Gmail grant it had); nothing was stored.
+    AccessWouldShrink,
 }
 
 impl fmt::Display for Error {
@@ -82,25 +94,25 @@ impl fmt::Display for Error {
                 "Google rejected the access token. Reconnect your account.".into()
             }
             Self::InsufficientPermissions => {
-                "Google did not grant the required calendar permission. Reconnect and approve access in Settings.".into()
+                "Google did not grant the required permission. Reconnect and approve access in Settings.".into()
             }
             Self::ApiDisabled => {
-                "Google Calendar API is disabled for your OAuth project. Enable it in Google Cloud > APIs & Services > Library, wait a few minutes, then reconnect.".into()
+                "A Google API (Calendar or Gmail) is disabled for your OAuth project. Enable it in Google Cloud > APIs & Services > Library, wait a few minutes, then reconnect.".into()
             }
             Self::RateLimited => {
-                "Google Calendar rate limit reached. Wait a few minutes and try again.".into()
+                "Google rate limit reached. Wait a few minutes and try again.".into()
             }
             Self::ServerUnavailable => {
-                "Google Calendar is temporarily unavailable. Try again later.".into()
+                "Google is temporarily unavailable. Try again later.".into()
             }
-            Self::NotFound => "Google could not find this calendar or event.".into(),
+            Self::NotFound => "Google could not find this calendar, event or message.".into(),
             Self::Gone => "Google invalidated the sync state. A full refresh is needed.".into(),
             Self::PreconditionFailed => {
                 "Event changed in Google. Refresh before saving again.".into()
             }
             Self::Conflict => "Event identifier already exists.".into(),
             Self::Rejected(status) => {
-                format!("Google Calendar rejected the request (HTTP {status}).")
+                format!("Google rejected the request (HTTP {status}).")
             }
             Self::ReadOnly => "This calendar is read-only.".into(),
             Self::InvalidEvent => "Invalid event identifier.".into(),
@@ -113,6 +125,12 @@ impl fmt::Display for Error {
             }
             Self::MissingRefreshToken => {
                 "Google did not grant offline access. Reconnect and approve access.".into()
+            }
+            Self::AccessWouldShrink => {
+                "Google returned less access than this account already had. Nothing was changed. Disconnect the account and add it again to reset its access.".into()
+            }
+            Self::AccountMismatch => {
+                "Google signed in a different account. Choose the account you are updating.".into()
             }
         };
 
@@ -166,6 +184,7 @@ struct Endpoints {
     userinfo: String,
     revoke: String,
     api: String,
+    gmail: String,
 }
 
 impl Endpoints {
@@ -175,6 +194,7 @@ impl Endpoints {
             userinfo: "https://openidconnect.googleapis.com/v1/userinfo".into(),
             revoke: "https://oauth2.googleapis.com/revoke".into(),
             api: "https://www.googleapis.com/calendar/v3".into(),
+            gmail: "https://gmail.googleapis.com/gmail/v1".into(),
         }
     }
 }
@@ -233,6 +253,7 @@ impl Google {
             userinfo: format!("{origin}/userinfo"),
             revoke: format!("{origin}/revoke"),
             api: format!("{origin}/calendar/v3"),
+            gmail: format!("{origin}/gmail/v1"),
         };
 
         google

@@ -4,10 +4,12 @@
 use super::chrome::{CONTROLS_WIDTH, TOP_ROW};
 use super::preferences::MailDensity;
 use super::*;
+use crate::mail::BodyState;
+use crate::service::MailAccountState;
 use crate::widgets::{
-    Tone, accent_subtle, account_chip, banner, banner_with, chip, empty_state, icon,
+    Tone, accent_subtle, account_chip, banner, banner_with, chip, disabled, empty_state, icon,
     icon_button_tinted, kbd_on_accent, muted_text, primary_button, primary_button_with,
-    small_primary_button, tile,
+    small_outline_button, small_primary_button, tile,
 };
 use brief_mail::{
     Block, Folder, MessageBody, MessageSummary, Scope, Span, received_label, sender_tile,
@@ -50,6 +52,145 @@ pub(super) fn plain_text(body: &MessageBody) -> String {
 impl Shell {
     fn mail_query(&self, context: &App) -> String {
         self.mail.search.read(context).value().to_string()
+    }
+
+    /// The sidebar footer: icon and one line on how fresh the mailbox is.
+    fn mail_sync_line(&self) -> (&'static str, String) {
+        let accounts = || self.mail.accounts.iter().filter(|account| account.active);
+        if self.demo {
+            ("icons/info.svg", "Sample data".into())
+        } else if accounts().any(|account| account.needs_reconnect) {
+            ("icons/triangle-alert.svg", "Reconnect needed".into())
+        } else if accounts().any(|account| matches!(account.state, MailAccountState::Failed(_))) {
+            ("icons/triangle-alert.svg", "Could not reach Gmail".into())
+        } else if self.syncing {
+            ("icons/info.svg", "Syncing…".into())
+        } else if let Some(synced) = accounts().filter_map(|account| account.last_synced).min() {
+            (
+                "icons/check.svg",
+                format!(
+                    "Updated {}",
+                    synced.with_timezone(&self.timezone).format("%H:%M")
+                ),
+            )
+        } else {
+            ("icons/info.svg", "Not synced yet".into())
+        }
+    }
+
+    /// Notices above the list: the last send or new mail, a sign-in in progress, and one banner per
+    /// account whose Gmail permission ended.
+    fn mail_notices(&self, context: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut notices = Vec::new();
+        if let Some(text) = self.mail.notice.clone() {
+            notices.push(
+                div()
+                    .mx_4()
+                    .mb_1()
+                    .flex_shrink_0()
+                    .child(
+                        banner_with(
+                            Tone::Accent,
+                            "icons/info.svg",
+                            div().flex_1().min_w_0().child(text),
+                        )
+                        .child(
+                            nav_button("mail-notice-dismiss", "icons/x.svg", 14.0).on_click(
+                                context.listener(|app, _, _, context| {
+                                    app.mail.notice = None;
+                                    context.notify();
+                                }),
+                            ),
+                        ),
+                    )
+                    .into_any_element(),
+            );
+        }
+        if self.sign_in == SignInState::Waiting {
+            notices.push(
+                div()
+                    .mx_4()
+                    .mb_1()
+                    .flex_shrink_0()
+                    .child(
+                        banner_with(
+                            Tone::Accent,
+                            "icons/info.svg",
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child("Finish signing in in your browser."),
+                        )
+                        .child(
+                            small_outline_button("mail-cancel-sign-in", "Cancel").on_click(
+                                context.listener(|app, _, _, context| {
+                                    app.handle.cancel_connect();
+                                    context.notify();
+                                }),
+                            ),
+                        ),
+                    )
+                    .into_any_element(),
+            );
+        }
+        let waiting = self.sign_in == SignInState::Waiting;
+        for account in self
+            .mail
+            .accounts
+            .iter()
+            .filter(|account| account.active && account.needs_reconnect)
+        {
+            let account_id = account.account_id.clone();
+            let gmail_ended = account.state == MailAccountState::NeedsReconnect;
+            notices.push(
+                div()
+                    .mx_4()
+                    .mb_1()
+                    .flex_shrink_0()
+                    .child(
+                        banner_with(
+                            Tone::Danger,
+                            "icons/triangle-alert.svg",
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .gap_x_1()
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(format!("Reconnect Google for {}.", account.email)),
+                                )
+                                .child("Showing the last saved mail."),
+                        )
+                        .child(if waiting || !self.snapshot.configured {
+                            disabled(small_primary_button(
+                                SharedString::from(format!("mail-reconnect-{account_id}")),
+                                "Reconnect",
+                            ))
+                        } else {
+                            small_primary_button(
+                                SharedString::from(format!("mail-reconnect-{account_id}")),
+                                "Reconnect",
+                            )
+                            .on_click(context.listener(
+                                move |app, _, window, context| {
+                                    if gmail_ended {
+                                        app.handle.connect_mail(account_id.clone());
+                                        context.notify();
+                                    } else {
+                                        app.open_settings("accounts", window, context);
+                                    }
+                                },
+                            ))
+                        }),
+                    )
+                    .into_any_element(),
+            );
+        }
+
+        notices
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -118,13 +259,7 @@ impl Shell {
             .iter()
             .filter(|account| account.active)
             .collect();
-        let (status_icon, status_text) = if self.demo {
-            ("icons/info.svg", "Sample data")
-        } else if self.mail.status().is_some() {
-            ("icons/triangle-alert.svg", "Not syncing")
-        } else {
-            ("icons/check.svg", "Up to date")
-        };
+        let (status_icon, status_text) = self.mail_sync_line();
 
         div()
             .w(px(SIDEBAR))
@@ -259,7 +394,6 @@ impl Shell {
         let palette = p();
         let query = self.mail_query(context);
         let has_mail = self.mail.accounts.iter().any(|account| account.active);
-        let reconnect = self.accounts_needing_reconnect();
 
         let top = div()
             .h(px(TOP_ROW))
@@ -298,59 +432,37 @@ impl Shell {
             .flex_col()
             .bg(rgb(palette.background))
             .child(top)
-            .when(!reconnect.is_empty() && has_mail, |element| {
-                let names = reconnect
-                    .iter()
-                    .map(|account| account.email.clone())
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                element.child(
-                    div().mx_4().mb_1().flex_shrink_0().child(
-                        banner_with(
-                            Tone::Danger,
-                            "icons/triangle-alert.svg",
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .gap_x_1()
-                                .child(
-                                    div()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child(format!("Reconnect Google for {names}.")),
-                                )
-                                .child("Showing the last saved mail."),
-                        )
-                        .child(
-                            small_primary_button("mail-reconnect", "Reconnect").on_click(
-                                context.listener(|app, _, window, context| {
-                                    app.open_settings("accounts", window, context)
-                                }),
-                            ),
-                        ),
-                    ),
-                )
-            })
+            .children(self.mail_notices(context))
             .child(body)
     }
 
-    /// No account has Mail turned on: say what to do, not just that the list is empty.
+    /// No account has Gmail access: say what to do, with a button per account that can add it.
     fn mail_no_accounts(&self, context: &mut Context<Self>) -> Div {
-        let have_accounts = !self.snapshot.accounts.is_empty();
-        let (title, text, action, page) = if have_accounts {
-            (
-                "Turn on Gmail for an account",
-                "Mail needs a separate Gmail permission per account. Open Accounts to add it.",
-                "Open Accounts",
-                "accounts",
-            )
-        } else {
-            (
-                "Connect a Google account",
-                "Add your Google OAuth client, then connect an account to read mail here.",
-                "Open Google access",
-                "google",
-            )
-        };
+        let waiting = self.sign_in == SignInState::Waiting;
+        let configured = self.snapshot.configured;
+        if self.mail.accounts.is_empty() {
+            return div()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap_4()
+                .pb(px(48.0))
+                .child(empty_state(
+                    "icons/mail.svg",
+                    "Connect a Google account",
+                    Some(
+                        "Add your Google OAuth client, then connect an account to read mail here."
+                            .into(),
+                    ),
+                ))
+                .child(primary_button("mail-setup", "Open Google access").on_click(
+                    context.listener(|app, _, window, context| {
+                        app.open_settings("google", window, context)
+                    }),
+                ));
+        }
 
         div()
             .flex_1()
@@ -360,12 +472,59 @@ impl Shell {
             .justify_center()
             .gap_4()
             .pb(px(48.0))
-            .child(empty_state("icons/mail.svg", title, Some(text.into())))
-            .child(primary_button("mail-setup", action).on_click(
-                context.listener(move |app, _, window, context| {
-                    app.open_settings(page, window, context)
-                }),
+            .child(empty_state(
+                "icons/mail.svg",
+                "Add Gmail access",
+                Some("Mail needs its own Gmail permission for each account. Calendar keeps working without it.".into()),
             ))
+            .child(
+                div()
+                    .w(px(360.0))
+                    .max_w_full()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .children(self.mail.accounts.iter().map(|account| {
+                        let account_id = account.account_id.clone();
+                        let label = if account.state == MailAccountState::NeedsReconnect {
+                            "Reconnect"
+                        } else {
+                            "Add Gmail access"
+                        };
+                        let button = small_primary_button(
+                            SharedString::from(format!("mail-connect-{account_id}")),
+                            label,
+                        );
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .child(tile(account.color, account_letter(&account.email).to_string(), 22.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(13.0))
+                                    .child(account.email.clone()),
+                            )
+                            .child(if waiting || !configured {
+                                disabled(button)
+                            } else {
+                                button.on_click(context.listener(move |app, _, _, context| {
+                                    app.handle.connect_mail(account_id.clone());
+                                    context.notify();
+                                }))
+                            })
+                    })),
+            )
+            .when_some(
+                match &self.sign_in {
+                    SignInState::Message(message) => Some(message.clone()),
+                    _ => None,
+                },
+                |element, message| element.child(muted_text(message)),
+            )
     }
 
     fn message_list(&self, query: &str, context: &mut Context<Self>) -> Div {
@@ -384,11 +543,7 @@ impl Shell {
 
         let empty = rows.is_empty().then(|| {
             let (icon_path, title, detail) = if let Some(status) = self.mail.status() {
-                (
-                    "icons/mail.svg",
-                    "Nothing to show yet",
-                    Some(status.to_owned()),
-                )
+                ("icons/mail.svg", "Nothing to show yet", Some(status))
             } else if !query.trim().is_empty() {
                 (
                     "icons/search.svg",
@@ -620,18 +775,24 @@ impl Shell {
         id: &'static str,
         path: &'static str,
         tint: u32,
+        enabled: bool,
         context: &mut Context<Self>,
         action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> Stateful<Div> {
-        icon_button_tinted(id, path, tint)
-            .on_click(context.listener(move |app, _, window, context| action(app, window, context)))
+        let button = icon_button_tinted(id, path, tint);
+        if enabled {
+            button.on_click(
+                context.listener(move |app, _, window, context| action(app, window, context)),
+            )
+        } else {
+            disabled(button)
+        }
     }
 
     fn reader(&self, context: &mut Context<Self>) -> Div {
         let palette = p();
         let frame = div().flex_1().min_w_0().h_full().flex().flex_col();
-        let (Some(message), Some(body)) = (self.mail.selected_message(), self.mail.body.as_ref())
-        else {
+        let Some(message) = self.mail.selected_message() else {
             return frame
                 .items_center()
                 .justify_center()
@@ -643,6 +804,16 @@ impl Shell {
                 ));
         };
         let message = message.clone();
+        let state = self.mail.body.clone();
+        let placeholder = MessageBody {
+            message_key: message.message_key.clone(),
+            to: String::new(),
+            cc: String::new(),
+            blocks: Vec::new(),
+            attachments: Vec::new(),
+        };
+        let body = self.mail.ready_body().unwrap_or(&placeholder);
+        let keeps_changes = self.mail.local_actions();
         let account = self.mail.account(&message.account_id).cloned();
         let sender = sender_tile(&message.from_name);
         let local = message.received_at.with_timezone(&self.timezone);
@@ -680,6 +851,7 @@ impl Shell {
                         "mail-archive",
                         "icons/archive.svg",
                         palette.muted,
+                        keeps_changes,
                         context,
                         |app, _, context| app.mail_archive(context),
                     ))
@@ -687,6 +859,7 @@ impl Shell {
                         "mail-trash",
                         "icons/trash.svg",
                         palette.muted,
+                        keeps_changes,
                         context,
                         |app, _, context| app.mail_trash(context),
                     ))
@@ -694,6 +867,7 @@ impl Shell {
                         "mail-unread",
                         "icons/mail.svg",
                         palette.muted,
+                        keeps_changes,
                         context,
                         |app, _, context| app.mail_mark_unread(context),
                     ))
@@ -705,6 +879,7 @@ impl Shell {
                         } else {
                             palette.muted
                         },
+                        keeps_changes,
                         context,
                         |app, _, context| app.mail_toggle_star(context),
                     ))
@@ -713,6 +888,7 @@ impl Shell {
                         "mail-reply",
                         "icons/reply.svg",
                         palette.muted,
+                        true,
                         context,
                         |app, window, context| app.compose_reply(false, window, context),
                     ))
@@ -720,6 +896,7 @@ impl Shell {
                         "mail-reply-all",
                         "icons/reply-all.svg",
                         palette.muted,
+                        true,
                         context,
                         |app, window, context| app.compose_reply(true, window, context),
                     ))
@@ -727,10 +904,18 @@ impl Shell {
                         "mail-forward",
                         "icons/forward.svg",
                         palette.muted,
+                        true,
                         context,
                         |app, window, context| app.compose_forward(window, context),
                     )),
             )
+            .when(!keeps_changes, |element| {
+                element.child(div().px_6().pb_2().flex_shrink_0().child(banner(
+                    Tone::Info,
+                    "icons/info.svg",
+                    "Read, archive, trash and star are not synced to Gmail yet, so they are turned off.",
+                )))
+            })
             .when(body.has_blocked_images(), |element| {
                 element.child(div().px_6().pb_2().flex_shrink_0().child(banner(
                     Tone::Info,
@@ -807,21 +992,23 @@ impl Shell {
                                                     .child(message.from_address.clone()),
                                             ),
                                     )
-                                    .child(
-                                        div()
-                                            .truncate()
-                                            .text_size(px(12.5))
-                                            .text_color(rgb(palette.muted))
-                                            .child(format!(
-                                                "to {}{}",
-                                                body.to,
-                                                if body.cc.is_empty() {
-                                                    String::new()
-                                                } else {
-                                                    format!(" · Cc {}", body.cc)
-                                                }
-                                            )),
-                                    ),
+                                    .when(!body.to.is_empty(), |element| {
+                                        element.child(
+                                            div()
+                                                .truncate()
+                                                .text_size(px(12.5))
+                                                .text_color(rgb(palette.muted))
+                                                .child(format!(
+                                                    "to {}{}",
+                                                    body.to,
+                                                    if body.cc.is_empty() {
+                                                        String::new()
+                                                    } else {
+                                                        format!(" · Cc {}", body.cc)
+                                                    }
+                                                )),
+                                        )
+                                    }),
                             )
                             .child(
                                 div()
@@ -831,13 +1018,30 @@ impl Shell {
                                     .child(local.format("%a, %b %-d, %H:%M").to_string()),
                             ),
                     )
-                    .child(
-                        div()
+                    .child(match state {
+                        Some(BodyState::Loading) => div().child(muted_text("Loading message…")),
+                        Some(BodyState::Failed(reason)) => div()
+                            .flex()
+                            .flex_col()
+                            .items_start()
+                            .gap_2()
+                            .child(banner(
+                                Tone::Danger,
+                                "icons/triangle-alert.svg",
+                                format!("This message could not be loaded: {reason}"),
+                            ))
+                            .child(small_outline_button("mail-reload", "Try again").on_click(
+                                context.listener(|app, _, _, context| {
+                                    app.mail.reload_body();
+                                    context.notify();
+                                }),
+                            )),
+                        _ => div()
                             .flex()
                             .flex_col()
                             .gap(px(12.0))
                             .children(body.blocks.iter().map(render_block)),
-                    )
+                    })
                     .when(!links.is_empty(), |element| {
                         element.child(
                             div()
@@ -903,16 +1107,17 @@ impl Shell {
             )
     }
 
-    // The actions below change the in-memory list only; with a Gmail source they become writes.
+    // The actions below change the in-memory list of the demo only. Gmail has no write path for
+    // them yet, so the reader turns the buttons off and `MailState::update_selected` ignores them.
 
-    fn mail_archive(&mut self, context: &mut Context<Self>) {
+    pub(super) fn mail_archive(&mut self, context: &mut Context<Self>) {
         let (query, mark) = (self.mail_query(context), self.preferences.mark_read_on_open);
         self.mail
             .update_selected(&query, mark, |message| message.folder = Folder::Archive);
         context.notify();
     }
 
-    fn mail_trash(&mut self, context: &mut Context<Self>) {
+    pub(super) fn mail_trash(&mut self, context: &mut Context<Self>) {
         let (query, mark) = (self.mail_query(context), self.preferences.mark_read_on_open);
         self.mail
             .update_selected(&query, mark, |message| message.folder = Folder::Trash);
@@ -926,7 +1131,7 @@ impl Shell {
         context.notify();
     }
 
-    fn mail_toggle_star(&mut self, context: &mut Context<Self>) {
+    pub(super) fn mail_toggle_star(&mut self, context: &mut Context<Self>) {
         let (query, mark) = (self.mail_query(context), self.preferences.mark_read_on_open);
         self.mail
             .update_selected(&query, mark, |message| message.starred = !message.starred);
@@ -969,16 +1174,35 @@ impl Shell {
         context.notify();
     }
 
-    /// Escape closes compose first, then clears the search, then closes the message.
-    pub(super) fn mail_escape(&mut self, context: &mut Context<Self>) {
-        if self.module != Module::Mail {
+    /// Escape undoes one layer, the topmost: the agenda popup, Settings, an open draft (which
+    /// asks before it is thrown away), the view menu, a drag, the event popover, then in Mail the
+    /// search text and last the open message.
+    pub(super) fn escape_topmost(&mut self, window: &mut Window, context: &mut Context<Self>) {
+        if self.agenda_only {
+            return window.remove_window();
+        }
+        if self.first_run.is_some() {
             return;
         }
-        if self.mail.composing() {
-            self.mail.compose = None;
-        } else if self.selected.is_none() && self.mail.selected.is_some() {
+        let mail = self.module == Module::Mail;
+        if self.settings_open {
+            self.close_settings();
+        } else if mail && self.mail.composing() {
+            return self.request_discard(window, context);
+        } else if self.view_menu_open {
+            self.view_menu_open = false;
+        } else if self.gesture.is_some() {
+            self.gesture = None;
+        } else if self.selected.is_some() || self.editor.is_some() {
+            self.close_editor();
+        } else if mail && !self.mail_query(context).is_empty() {
+            self.mail.search.update(context, |state, context| {
+                state.set_value("", window, context)
+            });
+        } else if mail && self.mail.selected.is_some() {
             self.mail.deselect();
         }
+        self.focus.focus(window, context);
         context.notify();
     }
 }

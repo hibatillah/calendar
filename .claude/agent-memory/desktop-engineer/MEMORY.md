@@ -1,0 +1,1 @@
+- [Tooling gotchas](feedback_tooling_gotchas.md) — heredoc/hook failures, shared target dir, windows crate feature gates

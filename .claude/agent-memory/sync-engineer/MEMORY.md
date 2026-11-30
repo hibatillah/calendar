@@ -1,1 +1,2 @@
-- [Tooling gotchas](feedback_tooling_gotchas.md) — cargo.sh cds to repo root (use --manifest-path for probes), rm -f, RTK-filtered output
+- [Tooling gotchas](feedback_tooling_gotchas.md) — cargo.sh cds to repo root, CRLF-safe edits, heredoc limits, full disk, reuse a target dir
+- [SQLCipher blocker](project_sqlcipher_blocker.md) — encrypted cache is feature-gated; Windows Perl missing, so its tests have never run

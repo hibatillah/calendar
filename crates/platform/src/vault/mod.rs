@@ -22,6 +22,9 @@ use portable as backend;
 
 pub const GOOGLE_SERVICE: &str = "brief/google";
 pub const CLIENT_SERVICE: &str = "brief/google-client";
+/// Where the app was called Calendar, refresh tokens lived under this service name. Only the
+/// one-time data migration reads it.
+pub const LEGACY_GOOGLE_SERVICE: &str = "calendar.google.local";
 /// Key of the single pasted OAuth client secret inside [`CLIENT_SERVICE`].
 pub const CLIENT_SECRET_KEY: &str = "client-secret";
 
@@ -89,6 +92,35 @@ impl Vault {
         }
     }
 
+    /// The keys stored under this vault's service, for example the account ids with a token.
+    pub fn keys(&self) -> Result<Vec<String>, VaultError> {
+        let prefix = format!("{}/", self.service);
+
+        Ok(backend::list(&prefix)?
+            .into_iter()
+            .filter_map(|target| target.strip_prefix(&prefix).map(str::to_owned))
+            .collect())
+    }
+
+    /// Copies one entry of `source` byte for byte, overwriting nothing: `false` when this vault
+    /// already has `key` or `source` does not. `source` is not changed.
+    pub fn copy_one_from(&self, source: &Vault, key: &str) -> Result<bool, VaultError> {
+        if backend::read(&self.target(key))?.is_some() {
+            return Ok(false);
+        }
+        let Some(blob) = backend::read(&source.target(key))? else {
+            return Ok(false);
+        };
+        backend::write(&self.target(key), key, &blob)?;
+
+        Ok(true)
+    }
+
+    /// Whether an entry exists, without decoding it.
+    pub fn contains(&self, key: &str) -> Result<bool, VaultError> {
+        Ok(backend::read(&self.target(key))?.is_some())
+    }
+
     /// A missing entry counts as deleted.
     pub fn delete(&self, key: &str) -> Result<(), VaultError> {
         backend::delete(&self.target(key))
@@ -139,5 +171,40 @@ mod tests {
         );
         vault.delete(CLIENT_SECRET_KEY).unwrap();
         assert!(vault.load_text(CLIENT_SECRET_KEY).unwrap().is_none());
+    }
+
+    #[test]
+    fn keys_are_listed_per_service_and_copying_keeps_existing_entries() {
+        let service = |name: &str| format!("brief.test.{name}.{}", uuid::Uuid::new_v4());
+        let (old, new) = (Vault::new(&service("old")), Vault::new(&service("new")));
+        let secret = |token: &str| Secret {
+            refresh_token: token.into(),
+            scope: "scope".into(),
+        };
+        old.save("one", &secret("old-one")).unwrap();
+        old.save("two", &secret("old-two")).unwrap();
+        new.save("two", &secret("new-two")).unwrap();
+
+        let mut keys = old.keys().unwrap();
+        keys.sort();
+        assert_eq!(keys, ["one", "two"]);
+        assert!(Vault::new(&service("empty")).keys().unwrap().is_empty());
+
+        assert!(new.copy_one_from(&old, "one").unwrap());
+        assert!(!new.copy_one_from(&old, "one").unwrap());
+        assert!(!new.copy_one_from(&old, "two").unwrap());
+        assert!(!new.copy_one_from(&old, "missing").unwrap());
+        assert!(new.contains("one").unwrap() && !new.contains("missing").unwrap());
+        assert_eq!(new.load("one").unwrap().unwrap().refresh_token, "old-one");
+        assert_eq!(
+            new.load("two").unwrap().unwrap().refresh_token,
+            "new-two",
+            "an entry the new vault already has is not overwritten"
+        );
+        assert_eq!(old.load("two").unwrap().unwrap().refresh_token, "old-two");
+        for key in ["one", "two"] {
+            old.delete(key).unwrap();
+            new.delete(key).unwrap();
+        }
     }
 }

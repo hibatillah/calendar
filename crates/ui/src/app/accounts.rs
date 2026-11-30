@@ -1,15 +1,19 @@
 //! Settings pages for Google: one page per account (calendars, access, disconnect), the empty
 //! Accounts page, Google access (the bring-your-own OAuth client) and its setup guide.
 
-use super::settings::ACCOUNT_PAGE;
+use super::settings::{ACCOUNT_PAGE, SENDING_ENABLED};
 use super::*;
 use crate::service::AccountView;
+use crate::service::MailAccountState;
 use crate::widgets::{
     PillTone, Tone, banner, banner_with, checkbox, danger_button, disabled, field_shell, icon,
     muted_text, page_header, pill, primary_button, section_label, setting_group, setting_row,
     setting_rows, small_outline_button, small_primary_button,
 };
-use brief_platform::settings::is_client_id;
+use brief_platform::{
+    settings::is_client_id,
+    vault::{CLIENT_SECRET_KEY, CLIENT_SERVICE, Vault},
+};
 
 /// "Calendar list", "Event reading" and "Event editing" are separate grants, shown separately.
 fn calendar_line(account: &AccountView) -> String {
@@ -28,11 +32,15 @@ fn calendar_line(account: &AccountView) -> String {
 
 fn mail_line(account: &AccountView) -> &'static str {
     if account.mail_active() {
-        "Gmail: read and manage mail, send is off"
+        if SENDING_ENABLED {
+            "Gmail: read and send mail"
+        } else {
+            "Gmail: read mail, sending is turned off in this build"
+        }
     } else if account.gmail_modify {
         "Gmail: allowed, turned off for this account"
     } else {
-        "Gmail: not allowed yet. Add Gmail access by reconnecting this account."
+        "Gmail: not allowed yet. Add Gmail access to read mail here."
     }
 }
 
@@ -176,6 +184,19 @@ impl Shell {
         let waiting = self.sign_in == SignInState::Waiting;
         let configured = self.snapshot.configured || self.demo;
         let reconnect = account.needs_reconnect();
+        let mail_ended = self
+            .snapshot
+            .mail
+            .status(&account.account_id)
+            .is_some_and(|status| status.state == MailAccountState::NeedsReconnect);
+        // Gmail has its own consent step: add it, or renew it once Google ended it.
+        let mail_action = if mail_ended {
+            Some("Reconnect Gmail")
+        } else if !account.gmail_modify && !reconnect {
+            Some("Add Gmail access")
+        } else {
+            None
+        };
         let disconnect_id = account.account_id.clone();
         let calendar_count = account.calendars.len();
         let access = if account.mail_active() {
@@ -331,14 +352,44 @@ impl Shell {
                     setting_row(
                         "Mail",
                         mail_line(account),
-                        pill(
-                            if account.mail_active() {
-                                PillTone::Ok
-                            } else {
-                                PillTone::Neutral
-                            },
-                            if account.mail_active() { "On" } else { "Off" },
-                        ),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(pill(
+                                if mail_ended {
+                                    PillTone::Bad
+                                } else if account.mail_active() {
+                                    PillTone::Ok
+                                } else {
+                                    PillTone::Neutral
+                                },
+                                if mail_ended {
+                                    "Needs reconnect"
+                                } else if account.mail_active() {
+                                    "On"
+                                } else {
+                                    "Off"
+                                },
+                            ))
+                            .when(mail_action.is_some(), |element| {
+                                let label = mail_action.unwrap_or_default();
+                                let button = small_primary_button(
+                                    SharedString::from(format!("mail-access-{account_id}")),
+                                    label,
+                                );
+                                let mail_account_id = account_id.to_owned();
+                                element.child(if configured && !waiting {
+                                    button.on_click(context.listener(
+                                        move |app, _, _, context| {
+                                            app.handle.connect_mail(mail_account_id.clone());
+                                            context.notify();
+                                        },
+                                    ))
+                                } else {
+                                    disabled(button)
+                                })
+                            }),
                     ),
                     setting_row(
                         "Sign in again",
@@ -387,11 +438,49 @@ impl Shell {
             .read(context)
             .value()
             .to_string();
-        let result = if self.demo {
-            Err("Demo mode does not save a client.".to_owned())
-        } else {
-            self.handle.save_google_client(&client_id, &client_secret)
-        };
+        if self.client_form.saving {
+            return;
+        }
+        if self.demo {
+            self.client_form.status = Some(Err("Demo mode does not save a client.".to_owned()));
+            return context.notify();
+        }
+        if !is_client_id(&client_id) || client_secret.trim().is_empty() {
+            self.client_form.status =
+                Some(Err("Enter the client ID and the client secret.".to_owned()));
+            return context.notify();
+        }
+        self.client_form.saving = true;
+        self.client_form.status = None;
+        let handle = self.handle.clone();
+        context
+            .spawn_in(window, async move |this, cx| {
+                let result = cx
+                    .background_executor()
+                    .spawn(async move {
+                        // The secret goes to the vault first, so a failure here never leaves a
+                        // saved client ID without its secret.
+                        Vault::new(CLIENT_SERVICE)
+                            .save_text(CLIENT_SECRET_KEY, client_secret.trim())
+                            .map_err(|error| error.to_string())?;
+                        handle.save_google_client(&client_id, &client_secret)
+                    })
+                    .await;
+                let _ = this.update_in(cx, |app, window, context| {
+                    app.finish_save_google_client(result, window, context)
+                });
+            })
+            .detach();
+        context.notify();
+    }
+
+    fn finish_save_google_client(
+        &mut self,
+        result: Result<(), String>,
+        window: &mut Window,
+        context: &mut Context<Self>,
+    ) {
+        self.client_form.saving = false;
         match result {
             Ok(()) => {
                 self.client_form.status =
@@ -402,6 +491,11 @@ impl Shell {
                     .update(context, |state, context| {
                         state.set_value(String::new(), window, context)
                     });
+                if let Some(first) = &mut self.first_run
+                    && first.step == first_run::Step::Client
+                {
+                    first.step = first_run::Step::SignIn;
+                }
             }
             Err(message) => self.client_form.status = Some(Err(message)),
         }
@@ -418,7 +512,7 @@ impl Shell {
             .value()
             .to_string();
 
-        is_client_id(&id) && !secret.trim().is_empty()
+        is_client_id(&id) && !secret.trim().is_empty() && !self.client_form.saving
     }
 
     /// The Client ID and Client secret fields as settings rows of `width` px.

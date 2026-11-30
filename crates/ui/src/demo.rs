@@ -26,6 +26,8 @@ pub enum Variant {
     Reconnect,
     /// Configured, but no account is connected yet.
     Empty,
+    /// Both accounts sync Calendar but neither has granted Gmail: Mail offers "Add Gmail access".
+    MailAccess,
 }
 
 fn permissions(gmail: bool) -> (Option<Permissions>, bool) {
@@ -88,13 +90,19 @@ pub fn snapshot(variant: Variant, today: chrono::NaiveDate) -> Snapshot {
             ("holidays", "Holidays in Indonesia", false),
         ],
     );
-    let personal = account(
+    let mut personal = account(
         PERSONAL,
         "habib@example.com",
         "Habib",
         1,
         &[("main", "Personal", true), ("family", "Family", true)],
     );
+    if variant == Variant::MailAccess {
+        for account in [&mut work, &mut personal] {
+            account.gmail_modify = false;
+            account.mail_enabled = false;
+        }
+    }
     if variant == Variant::Reconnect {
         work.error = Some("Google no longer accepts this sign-in.".into());
     }
@@ -282,6 +290,7 @@ pub fn snapshot(variant: Variant, today: chrono::NaiveDate) -> Snapshot {
         )),
         pending: Vec::new(),
         recurring,
+        ..Snapshot::default()
     }
 }
 

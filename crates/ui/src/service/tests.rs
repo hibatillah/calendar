@@ -184,7 +184,15 @@ fn cached_events_come_first_then_each_account_keeps_its_own_copy_and_failures_ke
     let errors = Mutex::default();
 
     // Before any network call: accounts are listed, nothing is claimed about events.
-    let cached = build_snapshot(&store, &vault.0, &HashMap::new(), true, now()).unwrap();
+    let cached = build_snapshot(
+        &store,
+        &vault.0,
+        &HashMap::new(),
+        &HashMap::new(),
+        true,
+        now(),
+    )
+    .unwrap();
     assert_eq!(cached.accounts.len(), 2);
     assert!(cached.events.is_empty() && cached.covered.is_none());
     assert_eq!(
@@ -193,7 +201,15 @@ fn cached_events_come_first_then_each_account_keeps_its_own_copy_and_failures_ke
     );
 
     refresh(&mut syncer, &mut store, &vault.0, &errors, now()).unwrap();
-    let synced = build_snapshot(&store, &vault.0, &errors.lock().unwrap(), true, now()).unwrap();
+    let synced = build_snapshot(
+        &store,
+        &vault.0,
+        &errors.lock().unwrap(),
+        &HashMap::new(),
+        true,
+        now(),
+    )
+    .unwrap();
     assert_eq!(
         synced.zone,
         Some(chrono_tz::Asia::Jakarta),
@@ -238,7 +254,15 @@ fn cached_events_come_first_then_each_account_keeps_its_own_copy_and_failures_ke
         now() + Duration::seconds(60),
     )
     .unwrap();
-    let failed = build_snapshot(&store, &vault.0, &errors.lock().unwrap(), true, now()).unwrap();
+    let failed = build_snapshot(
+        &store,
+        &vault.0,
+        &errors.lock().unwrap(),
+        &HashMap::new(),
+        true,
+        now(),
+    )
+    .unwrap();
     assert_eq!(
         failed.events.len(),
         2,
@@ -272,7 +296,15 @@ fn permissions_are_reported_per_grant_and_a_missing_credential_is_unknown() {
     );
     let store = store_with(&["a", "b"]);
 
-    let snapshot = build_snapshot(&store, &vault.0, &HashMap::new(), true, now()).unwrap();
+    let snapshot = build_snapshot(
+        &store,
+        &vault.0,
+        &HashMap::new(),
+        &HashMap::new(),
+        true,
+        now(),
+    )
+    .unwrap();
     let permissions = snapshot.accounts[0].permissions.unwrap();
 
     assert!(permissions.calendar_list && !permissions.read_events && !permissions.write_events);
@@ -460,7 +492,15 @@ fn unfinished_writes_appear_in_the_snapshot_under_the_views_event_key() {
         .unwrap();
     store.begin_operation(&operation("open")).unwrap();
 
-    let snapshot = build_snapshot(&store, &vault.0, &HashMap::new(), true, now()).unwrap();
+    let snapshot = build_snapshot(
+        &store,
+        &vault.0,
+        &HashMap::new(),
+        &HashMap::new(),
+        true,
+        now(),
+    )
+    .unwrap();
 
     assert_eq!(snapshot.pending.len(), 1, "a finished write is not pending");
     let open = &snapshot.pending[0];
@@ -471,4 +511,449 @@ fn unfinished_writes_appear_in_the_snapshot_under_the_views_event_key() {
     );
     assert_eq!(split_calendar_key("a/work"), Some(("a", "work")));
     assert_eq!(split_event_key("no-separator"), None);
+}
+
+// ---- Gmail ----
+
+const GMAIL_SCOPE: &str = "https://www.googleapis.com/auth/gmail.modify";
+
+fn gmail_message(id: &str, labels: &[&str], subject: &str, received_ms: i64) -> Value {
+    json!({
+        "id": id, "threadId": format!("thread{id}"), "historyId": "50", "labelIds": labels,
+        "snippet": format!("about {subject}"), "internalDate": received_ms.to_string(),
+        "payload": {"mimeType": "text/plain", "headers": [
+            {"name": "From", "value": "Ann <ann@example.com>"},
+            {"name": "Subject", "value": subject},
+            {"name": "Message-ID", "value": format!("<{id}@x.com>")}
+        ]}
+    })
+}
+
+/// A fake mailbox for one sync: a first read, then one new message through history.
+fn gmail_server(new_mail: Arc<AtomicBool>, requests: Arc<std::sync::Mutex<Vec<String>>>) -> Fake {
+    let received = chrono::Utc::now().timestamp_millis();
+    serve(move |path, query| {
+        requests.lock().unwrap().push(path.to_owned());
+        let arrived = new_mail.load(Ordering::Relaxed);
+        match path {
+            "/token" => (200, json!({"access_token": "access", "expires_in": 3600})),
+            "/gmail/v1/users/me/labels" => (200, json!({"labels": []})),
+            "/gmail/v1/users/me/profile" => (200, json!({"historyId": "10"})),
+            "/gmail/v1/users/me/messages" => (
+                200,
+                json!({"messages": if param(query, "labelIds").as_deref() == Some("INBOX") {
+                    vec![json!({"id": "m1", "threadId": "threadm1"})]
+                } else { Vec::new() }}),
+            ),
+            "/gmail/v1/users/me/messages/m1" => (
+                200,
+                gmail_message("m1", &["INBOX", "UNREAD"], "First", received - 3_600_000),
+            ),
+            "/gmail/v1/users/me/messages/m2" => (
+                200,
+                gmail_message("m2", &["INBOX", "UNREAD"], "Second", received + 1000),
+            ),
+            "/gmail/v1/users/me/history" if arrived => (
+                200,
+                json!({"history": [{"id": "11", "messagesAdded": [{"message": {"id": "m2"}}]}], "historyId": "11"}),
+            ),
+            "/gmail/v1/users/me/history" => (200, json!({"historyId": "10"})),
+            _ => (404, json!({})),
+        }
+    })
+}
+
+#[test]
+fn mail_syncs_only_accounts_with_the_grant_announces_new_inbox_mail_and_shows_each_state() {
+    let new_mail = Arc::new(AtomicBool::new(false));
+    let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let fake = gmail_server(new_mail.clone(), requests.clone());
+    let vault = TestVault::new();
+    vault.grant("a", &format!("{READ_AND_WRITE} {GMAIL_SCOPE}"));
+    vault.grant("b", READ_AND_WRITE);
+    let mut store = store_with(&["a", "b"]);
+    let (updates, receiver) = async_channel::unbounded();
+    let inner = Inner::new(None, None, "brief.test.unused".into(), updates);
+    let mut syncer = Syncer::with_zone_source(google(&fake), || Some(chrono_tz::Asia::Jakarta));
+
+    // The first sync fills the cache and announces nothing.
+    inner.sync_mail(&mut syncer, &mut store, &vault.0, Utc::now());
+    assert!(
+        receiver.try_recv().is_err(),
+        "connecting must not announce old mail"
+    );
+    let snapshot = build_snapshot(
+        &store,
+        &vault.0,
+        &HashMap::new(),
+        &inner.mail_errors.lock().unwrap(),
+        true,
+        Utc::now(),
+    )
+    .unwrap();
+    assert_eq!(
+        snapshot.mail.status("a").unwrap().state,
+        MailAccountState::Ready
+    );
+    assert!(snapshot.mail.status("a").unwrap().last_synced.is_some());
+    assert_eq!(
+        snapshot.mail.status("b").unwrap().state,
+        MailAccountState::NotGranted,
+        "a calendar-only account stays a working calendar account"
+    );
+    assert_eq!(snapshot.mail.messages.len(), 1);
+    assert_eq!(snapshot.mail.messages[0].message_key, "gmail:a:m1");
+    assert!(snapshot.accounts[0].gmail_modify && !snapshot.accounts[1].gmail_modify);
+    assert!(
+        store
+            .mail_messages()
+            .unwrap()
+            .iter()
+            .all(|message| message.account_id == "a"),
+        "account b never reached Gmail"
+    );
+
+    // New mail arrives: one announcement with the sender, subject and the count.
+    new_mail.store(true, Ordering::Relaxed);
+    inner.sync_mail(&mut syncer, &mut store, &vault.0, Utc::now());
+    let Ok(Update::Mail(MailEvent::NewInbox(arrived))) = receiver.try_recv() else {
+        panic!("new Inbox mail is announced");
+    };
+    assert_eq!(arrived.account_id, "a");
+    assert_eq!(arrived.account_email, "a@example.com");
+    assert_eq!(arrived.count, 1);
+    assert_eq!(arrived.messages[0].from, "Ann");
+    assert_eq!(arrived.messages[0].subject, "Second");
+    assert!(receiver.try_recv().is_err());
+}
+
+#[test]
+fn a_rejected_or_revoked_gmail_grant_is_a_reconnect_state_not_an_empty_inbox() {
+    let fake = serve(|path, _| match path {
+        "/token" => (200, json!({"access_token": "access", "expires_in": 3600})),
+        "/gmail/v1/users/me/labels" => (
+            403,
+            json!({"error": {"errors": [{"reason": "insufficientPermissions"}]}}),
+        ),
+        _ => (404, json!({})),
+    });
+    let vault = TestVault::new();
+    vault.grant("a", &format!("{READ_AND_WRITE} {GMAIL_SCOPE}"));
+    let mut store = store_with(&["a"]);
+    let (updates, _receiver) = async_channel::unbounded();
+    let inner = Inner::new(None, None, "brief.test.unused".into(), updates);
+    let mut syncer = Syncer::with_zone_source(google(&fake), || Some(chrono_tz::Asia::Jakarta));
+    store
+        .store_mail_full_sync(
+            "a",
+            &[brief_sync::CachedMail {
+                summary: brief_mail::MessageSummary {
+                    message_key: "gmail:a:kept".into(),
+                    account_id: "a".into(),
+                    thread_id: "t".into(),
+                    from_name: "Ann".into(),
+                    from_address: "ann@example.com".into(),
+                    subject: "Cached".into(),
+                    snippet: String::new(),
+                    received_at: Utc::now(),
+                    unread: true,
+                    starred: false,
+                    has_attachments: false,
+                    labels: Vec::new(),
+                    folder: brief_mail::Folder::Inbox,
+                },
+                to: String::new(),
+                cc: String::new(),
+                rfc_message_id: String::new(),
+                references: String::new(),
+            }],
+            "5",
+            Utc::now(),
+        )
+        .unwrap();
+
+    inner.sync_mail(&mut syncer, &mut store, &vault.0, Utc::now());
+
+    let snapshot = build_snapshot(
+        &store,
+        &vault.0,
+        &HashMap::new(),
+        &inner.mail_errors.lock().unwrap(),
+        true,
+        Utc::now(),
+    )
+    .unwrap();
+    assert_eq!(
+        snapshot.mail.status("a").unwrap().state,
+        MailAccountState::NeedsReconnect
+    );
+    assert_eq!(
+        snapshot.mail.messages.len(),
+        1,
+        "the cached mail stays visible"
+    );
+
+    // Transient trouble is a message, not a reconnect.
+    inner
+        .mail_errors
+        .lock()
+        .unwrap()
+        .insert("a".into(), MailFailure::Message("offline".into()));
+    let snapshot = build_snapshot(
+        &store,
+        &vault.0,
+        &HashMap::new(),
+        &inner.mail_errors.lock().unwrap(),
+        true,
+        Utc::now(),
+    )
+    .unwrap();
+    assert_eq!(
+        snapshot.mail.status("a").unwrap().state,
+        MailAccountState::Failed("offline".into())
+    );
+}
+
+/// One Gmail consent: the browser answers on another thread while the exchange runs.
+fn mail_grant(
+    google: &Google,
+    store: &Store,
+    vault: &Vault,
+    account_id: &str,
+    outcome: &'static str,
+) -> Result<&'static str, String> {
+    let sign_in = google
+        .begin_mail_grant(account_id, "a@example.com")
+        .unwrap();
+    let url = sign_in.authorization_url().to_owned();
+    let browser = std::thread::spawn(move || browse(&url, outcome));
+    let result = finish_mail_grant(google, sign_in, store, vault, account_id);
+    browser.join().unwrap();
+
+    result
+}
+
+#[test]
+fn the_mail_grant_widens_one_account_and_a_partial_or_foreign_consent_changes_nothing() {
+    let answer_scope = Arc::new(std::sync::Mutex::new(String::new()));
+    let scope = answer_scope.clone();
+    let subject = Arc::new(std::sync::Mutex::new("a".to_owned()));
+    let who = subject.clone();
+    let fake = serve(move |path, _| match path {
+        "/token" => (
+            200,
+            json!({"access_token": "access", "refresh_token": "widened", "expires_in": 3600,
+                "scope": scope.lock().unwrap().clone()}),
+        ),
+        "/userinfo" => (
+            200,
+            json!({"sub": who.lock().unwrap().clone(), "email": "a@example.com"}),
+        ),
+        _ => (404, json!({})),
+    });
+    let google = google(&fake);
+    let vault = TestVault::new();
+    vault.grant("a", READ_AND_WRITE);
+    let store = store_with(&["a", "b"]);
+    let stored = || vault.0.load("a").unwrap().unwrap();
+
+    // Google returns Calendar and Gmail: the credential is replaced and keeps both.
+    *answer_scope.lock().unwrap() = format!("{READ_AND_WRITE} {GMAIL_SCOPE}");
+    let notice = mail_grant(&google, &store, &vault.0, "a", "code=one").unwrap();
+    assert!(notice.contains("Gmail access added"));
+    assert_eq!(stored().refresh_token, "widened");
+    assert!(gmail_granted(&stored().scope));
+    assert!(Permissions::from_scope(&stored().scope).write_events);
+
+    // Only Gmail comes back: the account would lose Calendar, so nothing is stored.
+    vault.grant("a", READ_AND_WRITE);
+    *answer_scope.lock().unwrap() = GMAIL_SCOPE.into();
+    let refused = mail_grant(&google, &store, &vault.0, "a", "code=two").unwrap_err();
+    assert!(refused.contains("Nothing was changed"));
+    assert_eq!(stored().refresh_token, "refresh-a");
+    assert!(!gmail_granted(&stored().scope));
+
+    // Google answers without the Gmail scope.
+    *answer_scope.lock().unwrap() = READ_AND_WRITE.into();
+    assert!(
+        mail_grant(&google, &store, &vault.0, "a", "code=three")
+            .unwrap_err()
+            .contains("did not grant Gmail")
+    );
+
+    // The browser signs in a different account: refused, nothing stored.
+    *answer_scope.lock().unwrap() = format!("{READ_AND_WRITE} {GMAIL_SCOPE}");
+    *subject.lock().unwrap() = "b".into();
+    assert!(mail_grant(&google, &store, &vault.0, "a", "code=four").is_err());
+    assert_eq!(stored().refresh_token, "refresh-a");
+    assert!(vault.0.load("b").unwrap().is_none());
+
+    // Denied consent: an error, the account is untouched.
+    assert!(mail_grant(&google, &store, &vault.0, "a", "error=access_denied").is_err());
+    assert_eq!(stored().refresh_token, "refresh-a");
+
+    // The stored credential cannot be read, so there is nothing to compare: refused, kept as is.
+    *answer_scope.lock().unwrap() = format!("{READ_AND_WRITE} {GMAIL_SCOPE}");
+    *subject.lock().unwrap() = "a".into();
+    vault.0.save_text("a", "not a credential").unwrap();
+    let refused = mail_grant(&google, &store, &vault.0, "a", "code=five").unwrap_err();
+    assert!(refused.contains("Nothing was changed"), "{refused}");
+    assert_eq!(
+        vault.0.load_text("a").unwrap().as_deref(),
+        Some("not a credential")
+    );
+
+    // A connected account with no stored credential must be reconnected first.
+    vault.0.delete("a").unwrap();
+    let refused = mail_grant(&google, &store, &vault.0, "a", "code=six").unwrap_err();
+    assert!(refused.contains("no stored credential"), "{refused}");
+    assert!(vault.0.load("a").unwrap().is_none());
+}
+
+#[test]
+fn a_gmail_grant_for_an_account_disconnected_during_consent_is_revoked_and_not_stored() {
+    let directory = std::env::temp_dir().join(format!("brief-grant-test-{}", uuid::Uuid::new_v4()));
+    let store = Store::open(&directory).unwrap();
+    store
+        .upsert_account(&Account {
+            account_id: "a".into(),
+            email: "a@example.com".into(),
+            name: "a".into(),
+            picture: String::new(),
+        })
+        .unwrap();
+    let revoked = Arc::new(AtomicUsize::new(0));
+    let (counter, other_connection) = (revoked.clone(), directory.clone());
+    let fake = serve(move |path, _| match path {
+        "/token" => {
+            // The user disconnects the account while the browser consent is still open.
+            Store::open(&other_connection)
+                .unwrap()
+                .remove_account("a")
+                .unwrap();
+            (
+                200,
+                json!({"access_token": "access", "refresh_token": "widened", "expires_in": 3600,
+                    "scope": format!("{READ_AND_WRITE} {GMAIL_SCOPE}")}),
+            )
+        }
+        "/userinfo" => (200, json!({"sub": "a", "email": "a@example.com"})),
+        "/revoke" => {
+            counter.fetch_add(1, Ordering::Relaxed);
+            (200, json!({}))
+        }
+        _ => (404, json!({})),
+    });
+    let google = google(&fake);
+    let vault = TestVault::new();
+    vault.grant("a", READ_AND_WRITE);
+
+    let outcome = mail_grant(&google, &store, &vault.0, "a", "code=one");
+
+    assert!(outcome.unwrap_err().contains("disconnected"));
+    assert_eq!(
+        revoked.load(Ordering::Relaxed),
+        1,
+        "the new grant is revoked"
+    );
+    assert_eq!(
+        vault.0.load("a").unwrap().unwrap().refresh_token,
+        "refresh-a",
+        "nothing was stored"
+    );
+    drop(store);
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+#[test]
+fn reconnecting_calendar_never_downgrades_a_stored_gmail_grant() {
+    let answer_scope = Arc::new(std::sync::Mutex::new(String::new()));
+    let scope = answer_scope.clone();
+    let fake = serve(move |path, _| match path {
+        "/token" => (
+            200,
+            json!({"access_token": "access", "refresh_token": "reconnected", "expires_in": 3600,
+                "scope": scope.lock().unwrap().clone()}),
+        ),
+        "/userinfo" => (
+            200,
+            json!({"sub": "subject-1", "email": "s@example.com", "name": "S"}),
+        ),
+        _ => (404, json!({})),
+    });
+    let google = google(&fake);
+    let vault = TestVault::new();
+    vault.grant("subject-1", &format!("{READ_AND_WRITE} {GMAIL_SCOPE}"));
+    let store = store_with(&["subject-1"]);
+    let stored = || vault.0.load("subject-1").unwrap().unwrap();
+
+    // Google answers with Calendar only: the stored credential, Gmail included, is kept.
+    *answer_scope.lock().unwrap() = READ_AND_WRITE.into();
+    let outcome = sign_in(&google, &store, &vault.0, "code=one");
+    assert!(matches!(
+        outcome,
+        Err(Error::Google(brief_google::Error::AccessWouldShrink))
+    ));
+    assert_eq!(stored().refresh_token, "refresh-subject-1");
+    assert!(gmail_granted(&stored().scope));
+
+    // Google answers with both: the credential is replaced.
+    *answer_scope.lock().unwrap() = format!("{READ_AND_WRITE} {GMAIL_SCOPE}");
+    sign_in(&google, &store, &vault.0, "code=two").unwrap();
+    assert_eq!(stored().refresh_token, "reconnected");
+
+    // A stored credential that cannot be read is not overwritten blindly.
+    vault.0.save_text("subject-1", "not a credential").unwrap();
+    let outcome = sign_in(&google, &store, &vault.0, "code=three");
+    assert!(matches!(outcome, Err(Error::Vault)));
+    assert_eq!(
+        vault.0.load_text("subject-1").unwrap().as_deref(),
+        Some("not a credential")
+    );
+}
+
+#[test]
+fn mail_commands_without_an_oauth_client_answer_at_once_and_bad_keys_are_refused() {
+    let handle = Handle::disconnected();
+    let (updates, receiver) = async_channel::unbounded();
+    let inner = Inner::new(None, None, "brief.test.unused".into(), updates);
+    let handle = Handle {
+        inner,
+        sync: handle.sync,
+    };
+    let request = |operation_id: &str| SendRequest {
+        account_id: "a".into(),
+        operation_id: operation_id.into(),
+        draft: brief_mail::ComposeDraft::default(),
+        reply_to: None,
+    };
+
+    handle.send_mail(request("op-1"));
+    handle.save_mail_draft(request("op-2"));
+    handle.load_message_body("gmail:a:m1");
+    handle.load_message_body("not-a-key");
+
+    let mut events = Vec::new();
+    while let Ok(Update::Mail(event)) = receiver.try_recv() {
+        events.push(event);
+    }
+    assert_eq!(events.len(), 4);
+    assert!(matches!(&events[0], MailEvent::Sent(sent)
+        if sent.operation_id == "op-1" && matches!(sent.outcome, Err(brief_sync::SendError::Failed(Error::Vault)))));
+    assert!(
+        matches!(&events[1], MailEvent::DraftSaved { operation_id, result: Err(_) } if operation_id == "op-2")
+    );
+    assert!(
+        matches!(&events[2], MailEvent::Body { message_key, result: Err(_) } if message_key == "gmail:a:m1")
+    );
+    assert!(
+        matches!(&events[3], MailEvent::Body { message_key, result: Err(_) } if message_key == "not-a-key")
+    );
+    assert!(handle.inner.mail_jobs.lock().unwrap().is_empty());
+
+    let mut model = Model::default();
+    for event in events {
+        model.apply(Update::Mail(event));
+    }
+    assert_eq!(std::mem::take(&mut model.mail_events).len(), 4);
 }

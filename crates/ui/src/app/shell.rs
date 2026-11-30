@@ -39,17 +39,7 @@ impl Render for Shell {
                         }
                     }
                     if event.keystroke.key == "escape" {
-                        app.view_menu_open = false;
-                        app.close_settings();
-                        app.close_editor();
-                        app.gesture = None;
-                        app.mail_escape(context);
-                        if app.agenda_only {
-                            window.remove_window();
-                        } else {
-                            app.focus.focus(window, context);
-                            context.notify();
-                        }
+                        app.escape_topmost(window, context);
                     }
                 }),
             )

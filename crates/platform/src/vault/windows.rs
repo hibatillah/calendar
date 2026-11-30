@@ -4,8 +4,8 @@ use super::VaultError;
 use std::{ffi::OsStr, os::windows::ffi::OsStrExt, ptr, slice};
 use windows::{
     Win32::Security::Credentials::{
-        CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredDeleteW, CredFree,
-        CredReadW, CredWriteW,
+        CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredDeleteW, CredEnumerateW,
+        CredFree, CredReadW, CredWriteW,
     },
     core::{HRESULT, PCWSTR, PWSTR},
 };
@@ -78,4 +78,38 @@ pub fn delete(target: &str) -> Result<(), VaultError> {
         Err(error) if error.code() != HRESULT::from_win32(ERROR_NOT_FOUND) => Err(VaultError),
         _ => Ok(()),
     }
+}
+
+/// Full target names that start with `prefix` (Credential Manager filters with a trailing `*`).
+pub fn list(prefix: &str) -> Result<Vec<String>, VaultError> {
+    let filter = wide(&format!("{prefix}*"));
+    let (mut count, mut found): (u32, *mut *mut CREDENTIALW) = (0, ptr::null_mut());
+    // SAFETY: `filter` is NUL-terminated; `count` and `found` are valid out pointers.
+    let enumerated =
+        unsafe { CredEnumerateW(PCWSTR(filter.as_ptr()), None, &mut count, &mut found) };
+    if let Err(error) = enumerated {
+        return if error.code() == HRESULT::from_win32(ERROR_NOT_FOUND) {
+            Ok(Vec::new())
+        } else {
+            Err(VaultError)
+        };
+    }
+
+    // SAFETY: on success `found` points to `count` credential pointers; every target name is read
+    // before the whole array is released with one `CredFree`.
+    let targets = unsafe {
+        let credentials = slice::from_raw_parts(found, count as usize);
+        let targets = credentials
+            .iter()
+            .filter_map(|credential| {
+                let name = (**credential).TargetName;
+                (!name.is_null()).then(|| name.to_string().ok()).flatten()
+            })
+            .collect();
+        CredFree(found.cast());
+
+        targets
+    };
+
+    Ok(targets)
 }

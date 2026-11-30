@@ -15,13 +15,14 @@ Bring your Google calendars together, plan your week, and keep upcoming events c
 - Create and edit events; drag or resize events with immediate visual feedback.
 - View previously loaded events offline.
 - Check upcoming events from the Windows tray.
-- Mail: merged and per-account inboxes, reader, search, compose. The Mail screens are built against sample data (`brief-ui --demo`); Gmail sync is not implemented yet.
+- Mail: merged and per-account inboxes from Gmail (separate Gmail permission per account), reader, search and compose. Sending and saving drafts are switched off in this build until a real-account test passes; read, archive, trash and star are not synced to Gmail yet, so the buttons are off. `brief-ui --demo` shows every screen with sample data.
+- Windows toasts from the tray for event reminders (a fixed 10 minutes before timed events) and new Inbox mail (click opens the message), Start with Windows, and Keep running in the tray. Toasts and the Windows entry have not been checked on a real desktop yet.
 
 ## Project status
 
 Calendar is in active development and Windows is the only supported platform. It installs two small programs: `brief.exe` (tray icon and background sync, always running) and `brief-ui.exe` (the window, which exits when closed). Sync and event editing are tested against fake servers only and have not yet been verified with a real Google account; see [architecture](docs/architecture.md).
 
-Sign-in needs a Google OAuth client of your own: create a Desktop app client and paste its ID and secret in Settings > Google access ([setup](docs/google.md)). Nothing is compiled in. To look at every screen without a Google account, run `brief-ui --demo` (or `--demo=reconnect`, `--first-run`, `--mail`, `--settings=google`). Releases are unsigned. See [Contributing](CONTRIBUTING.md) for build, test and packaging instructions.
+Sign-in needs a Google OAuth client of your own: create a Desktop app client and paste its ID and secret in Settings > Google access ([setup](docs/google.md)). Nothing is compiled in. To look at every screen without a Google account, run `brief-ui --demo` (or `--demo=reconnect`, `--demo=mail-access`, `--first-run`, `--mail`, `--settings=google`). Releases are unsigned. See [Contributing](CONTRIBUTING.md) for build, test and packaging instructions.
 
 ## License
 

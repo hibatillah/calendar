@@ -1,6 +1,9 @@
 //! The cache as the views see it: accounts, calendars and the events of the covered range.
 
-use super::*;
+use super::{
+    mail::{MailAccountState, MailAccountStatus, MailFailure, MailSnapshot},
+    *,
+};
 use brief_sync::OperationKind;
 use chrono_tz::Tz;
 use std::collections::HashSet;
@@ -26,6 +29,11 @@ pub struct Snapshot {
     pub pending: Vec<PendingWrite>,
     /// View keys of events that are one occurrence of a recurring series.
     pub recurring: HashSet<String>,
+    /// Gmail: one status per account and the cached messages of accounts that granted it.
+    pub mail: MailSnapshot,
+    /// The cache file is encrypted on disk (SQLCipher with a DPAPI-protected key). False in a
+    /// build without the `sqlcipher` feature; the Privacy page should say which.
+    pub cache_encrypted: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -101,12 +109,14 @@ pub(super) fn build_snapshot(
     store: &Store,
     vault: &Vault,
     errors: &HashMap<String, String>,
+    mail_errors: &HashMap<String, MailFailure>,
     configured: bool,
     now: DateTime<Utc>,
 ) -> Result<Snapshot, Error> {
     let mut snapshot = Snapshot {
         configured,
         zone: store.zone()?,
+        cache_encrypted: store.encryption() == brief_sync::Encryption::Encrypted,
         ..Snapshot::default()
     };
     let mut covered: Option<(DateTime<Utc>, DateTime<Utc>)> = None;
@@ -114,11 +124,20 @@ pub(super) fn build_snapshot(
     for (color_index, account) in store.accounts()?.into_iter().enumerate() {
         let calendars = store.calendars(&account.account_id)?;
         let granted = vault.load(&account.account_id).ok().flatten();
-        let gmail_modify = granted.as_ref().is_some_and(|secret| {
-            secret
-                .scope
-                .split_whitespace()
-                .any(|scope| scope.ends_with("/gmail.modify"))
+        let gmail_modify = granted
+            .as_ref()
+            .is_some_and(|secret| gmail_granted(&secret.scope));
+        snapshot.mail.accounts.push(MailAccountStatus {
+            account_id: account.account_id.clone(),
+            state: match (gmail_modify, mail_errors.get(&account.account_id)) {
+                (false, _) => MailAccountState::NotGranted,
+                (true, Some(MailFailure::NeedsReconnect)) => MailAccountState::NeedsReconnect,
+                (true, Some(MailFailure::Message(message))) => {
+                    MailAccountState::Failed(message.clone())
+                }
+                (true, None) => MailAccountState::Ready,
+            },
+            last_synced: store.mail_cursor(&account.account_id)?.synced_at,
         });
         for calendar in &calendars {
             if let Some(state) = store.sync_state(&account.account_id, &calendar.id)? {
@@ -151,6 +170,17 @@ pub(super) fn build_snapshot(
             name: account.name,
         });
     }
+
+    snapshot.mail.messages = store
+        .mail_messages()?
+        .into_iter()
+        .filter(|message| {
+            snapshot
+                .accounts
+                .iter()
+                .any(|account| account.account_id == message.account_id && account.gmail_modify)
+        })
+        .collect();
 
     // Past events are pruned at sync time, so the past edge moves with the clock.
     snapshot.covered = covered.map(|(start, end)| (start.max(now - CACHE_PAST), end));

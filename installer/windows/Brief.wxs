@@ -27,6 +27,7 @@
         </Component>
         <Component Id="CalendarDocuments" Guid="9A7E4D11-3B2C-4F6A-A1D8-5C0E7B9F3A33">
           <File Source="$(var.PackagePath)\google.md" />
+          <File Source="$(var.PackagePath)\brief.ico" />
           <File Source="$(var.PackagePath)\LICENSE" />
           <File Source="$(var.PackagePath)\README.md" KeyPath="yes" />
         </Component>
@@ -40,8 +41,12 @@
     <StandardDirectory Id="ProgramMenuFolder">
       <Directory Id="CalendarMenuFolder" Name="Brief">
         <Component Id="CalendarShortcuts" Guid="F1081173-2A78-4FC8-83F5-FE59DD84CC46">
+          <!-- The AppUserModelID lets Windows attribute the tray's toasts (reminders, new mail) to Brief
+               with this icon; brief.exe sets the same id on itself (crates/tray/src/toast.rs). -->
           <Shortcut Id="StartCalendar" Name="Brief" Target="[INSTALLFOLDER]Run-Brief.cmd"
-                    Show="minimized" WorkingDirectory="INSTALLFOLDER" Icon="BriefIcon" />
+                    Show="minimized" WorkingDirectory="INSTALLFOLDER" Icon="BriefIcon">
+            <ShortcutProperty Id="BriefAppUserModelId" Key="System.AppUserModel.ID" Value="app.brief.Brief" />
+          </Shortcut>
           <Shortcut Id="CalendarSetup" Name="Brief setup guide" Target="[INSTALLFOLDER]google.md" />
           <Shortcut Id="UninstallCalendar" Name="Uninstall Brief" Target="[System64Folder]msiexec.exe"
                     Arguments="/x [ProductCode]" Icon="BriefIcon" />

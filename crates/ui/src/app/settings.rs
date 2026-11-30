@@ -58,6 +58,8 @@ pub(super) struct ClientForm {
     /// The last Save: `Ok` with a note, or why it failed.
     pub(super) status: Option<Result<String, String>>,
     pub(super) secret_saved: bool,
+    /// A save is running on a background thread.
+    pub(super) saving: bool,
 }
 
 impl ClientForm {
@@ -76,24 +78,8 @@ impl ClientForm {
             client_secret,
             status: None,
             secret_saved: false,
+            saving: false,
         }
-    }
-
-    /// Fills the id from `settings.json` and notes whether a secret is stored.
-    pub(super) fn reload(&mut self, window: &mut Window, context: &mut Context<Shell>) {
-        let settings = Settings::load();
-        self.client_id.update(context, |state, context| {
-            state.set_value(settings.google_client_id.clone(), window, context)
-        });
-        self.client_secret.update(context, |state, context| {
-            state.set_value(String::new(), window, context)
-        });
-        self.secret_saved = Vault::new(CLIENT_SERVICE)
-            .load_text(CLIENT_SECRET_KEY)
-            .ok()
-            .flatten()
-            .is_some();
-        self.status = None;
     }
 }
 
@@ -119,11 +105,50 @@ impl Shell {
         };
         self.working_form =
             (section == "working-hours").then(|| self.new_working_form(window, context));
-        if section == "google" {
-            self.client_form.reload(window, context);
+        // Coming back from the setup guide keeps what was typed; any other way in starts from
+        // what is saved.
+        if section == "google"
+            && !matches!(self.settings_section.as_str(), "google" | "google-guide")
+        {
+            self.reload_client_form(window, context);
         }
         self.settings_section = section;
         context.notify();
+    }
+
+    /// Fills the id from `settings.json` and notes whether a secret is stored. The file and the
+    /// credential vault are read on a background thread, never on the UI thread.
+    fn reload_client_form(&mut self, window: &mut Window, context: &mut Context<Self>) {
+        self.client_form.status = None;
+        context
+            .spawn_in(window, async move |this, cx| {
+                let (client_id, secret_saved) = cx
+                    .background_executor()
+                    .spawn(async {
+                        (
+                            Settings::load().google_client_id,
+                            Vault::new(CLIENT_SERVICE)
+                                .load_text(CLIENT_SECRET_KEY)
+                                .ok()
+                                .flatten()
+                                .is_some(),
+                        )
+                    })
+                    .await;
+                let _ = this.update_in(cx, |app, window, context| {
+                    app.client_form.client_id.update(context, |state, context| {
+                        state.set_value(client_id, window, context)
+                    });
+                    app.client_form
+                        .client_secret
+                        .update(context, |state, context| {
+                            state.set_value(String::new(), window, context)
+                        });
+                    app.client_form.secret_saved = secret_saved;
+                    context.notify();
+                });
+            })
+            .detach();
     }
 
     /// Closes Settings and releases the page inputs.
@@ -164,8 +189,17 @@ impl Shell {
         context: &mut Context<Self>,
         change: impl FnOnce(&mut Preferences),
     ) {
+        let autostart = self.preferences.start_with_windows;
         change(&mut self.preferences);
         self.preferences.save();
+        // The Run entry belongs to the tray executable; the demo never touches the machine.
+        if self.preferences.start_with_windows != autostart && !self.demo {
+            crate::platform::tray_command(if self.preferences.start_with_windows {
+                "--autostart=on"
+            } else {
+                "--autostart=off"
+            });
+        }
         context.notify();
     }
 
@@ -293,9 +327,9 @@ impl Shell {
                 [self.preference_switch(
                     "pref-reminders",
                     "Event reminders",
-                    "A toast at the reminder time of each cached event",
+                    "A toast 10 minutes before each timed event in the cache",
                     self.preferences.reminders,
-                    true,
+                    false,
                     context,
                     |preferences| preferences.reminders = !preferences.reminders,
                 )],
@@ -308,13 +342,13 @@ impl Shell {
                     "New mail",
                     "A toast with sender and subject for each new Inbox message; clicking it opens the message",
                     self.preferences.mail_toasts,
-                    true,
+                    false,
                     context,
                     |preferences| preferences.mail_toasts = !preferences.mail_toasts,
                 )],
             ))
             .child(muted_text(
-                "Toasts come from the tray process, so they work while the window is closed. They need the notification milestone and the installed shortcut.",
+                "Toasts come from the tray process, so they work while the window is closed. New-mail toasts appear only while the window is closed, because the window itself syncs while it is open. Reminders use one lead time for every event; the reminder times set in Google Calendar are not read yet.",
             ))
     }
 
@@ -331,7 +365,7 @@ impl Shell {
                         "Start with Windows",
                         "Start the tray icon when you sign in. The window stays closed until you open it",
                         self.preferences.start_with_windows,
-                        true,
+                        false,
                         context,
                         |preferences| {
                             preferences.start_with_windows = !preferences.start_with_windows
@@ -342,7 +376,7 @@ impl Shell {
                         "Keep running in the tray",
                         "Closing the window leaves the tray icon running so sync and toasts continue",
                         self.preferences.close_to_tray,
-                        true,
+                        false,
                         context,
                         |preferences| preferences.close_to_tray = !preferences.close_to_tray,
                     ),
@@ -375,7 +409,7 @@ impl Shell {
                     setting_row(
                         "Mail while idle in the tray",
                         "How often new mail is checked",
-                        muted_text("About every minute"),
+                        muted_text("About every 5 minutes"),
                     ),
                 ],
             ))
@@ -442,7 +476,7 @@ impl Shell {
                 element.child(div().mb(px(14.0)).child(banner(
                     Tone::Warning,
                     "icons/lock.svg",
-                    "Sending is turned off in this build, so Send stays disabled until the first release checks pass.",
+                    "Sending and saving drafts are turned off in this build until the first release checks pass.",
                 )))
             })
             .child(setting_group(
@@ -463,9 +497,9 @@ impl Shell {
                     self.preference_switch(
                         "pref-mark-read",
                         "Mark as read when opened",
-                        "Opening a message marks it read in Gmail",
+                        "Opening a message marks it read. Not synced to Gmail yet, so real mail stays unread",
                         self.preferences.mark_read_on_open,
-                        false,
+                        true,
                         context,
                         |preferences| preferences.mark_read_on_open = !preferences.mark_read_on_open,
                     ),
@@ -514,8 +548,16 @@ impl Shell {
                 [
                     setting_row(
                         "Database encryption",
-                        "Planned: SQLCipher with a key protected by Windows DPAPI. The cache is a plain SQLite file today",
-                        pill(PillTone::Neutral, "Not active yet"),
+                        if self.snapshot.cache_encrypted {
+                            "SQLCipher, with a key protected by Windows DPAPI. The cache file cannot be read without your Windows account"
+                        } else {
+                            "This build keeps the cache as a plain SQLite file. Builds with the sqlcipher feature encrypt it with a key protected by Windows DPAPI"
+                        },
+                        if self.snapshot.cache_encrypted {
+                            pill(PillTone::Ok, "On")
+                        } else {
+                            pill(PillTone::Neutral, "Not active in this build")
+                        },
                     ),
                     setting_row(
                         "Data folder",
@@ -713,7 +755,7 @@ impl Shell {
         };
 
         isolate(div().id("settings-overlay").absolute().inset_0())
-            .bg(rgb(0x000000).opacity(0.35))
+            .bg(crate::theme::scrim())
             .flex()
             .items_center()
             .justify_center()

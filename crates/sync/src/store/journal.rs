@@ -20,7 +20,7 @@ pub enum OperationState {
 }
 
 impl OperationState {
-    fn as_str(self) -> &'static str {
+    pub(super) fn as_str(self) -> &'static str {
         match self {
             Self::Pending => "pending",
             Self::Applied => "applied",
@@ -29,7 +29,7 @@ impl OperationState {
         }
     }
 
-    fn parse(value: &str) -> Self {
+    pub(super) fn parse(value: &str) -> Self {
         match value {
             "applied" => Self::Applied,
             "failed" => Self::Failed,

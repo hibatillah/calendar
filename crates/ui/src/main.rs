@@ -31,8 +31,9 @@ struct Request {
 }
 
 impl Request {
-    /// `--agenda`, `--settings[=page]`, `--mail`, `--first-run` and, for reviewing screens without
-    /// a Google account, `--demo`, `--demo=reconnect` and `--demo=empty` (with `--mail-open` or `--mail-compose` to
+    /// `--agenda`, `--settings[=page]`, `--mail`, `--mail-message=<key>` (a clicked new-mail toast),
+    /// `--first-run` and, for reviewing screens without
+    /// a Google account, `--demo`, `--demo=reconnect`, `--demo=mail-access` and `--demo=empty` (with `--mail-open` or `--mail-compose` to
     /// start on an open message or the compose panel). Unknown arguments are ignored.
     fn from_arguments(arguments: impl Iterator<Item = String>) -> Self {
         let mut request = Self::default();
@@ -50,10 +51,22 @@ impl Request {
                     request.launch.mail_compose = true;
                 }
                 "--first-run" => request.launch.first_run = true,
+                other if other.starts_with("--mail-message=") => {
+                    request.launch.module = Module::Mail;
+                    request.launch.mail_message = other
+                        .strip_prefix("--mail-message=")
+                        .filter(|key| !key.is_empty())
+                        .map(str::to_owned);
+                }
                 "--demo" => request.launch.demo = true,
                 "--demo=empty" => {
                     request.launch.demo = true;
                     request.launch.empty = true;
+                }
+                "--demo=mail-access" => {
+                    request.launch.demo = true;
+                    request.launch.mail_access = true;
+                    request.launch.module = Module::Mail;
                 }
                 "--demo=reconnect" => {
                     request.launch.demo = true;
@@ -96,7 +109,12 @@ fn main() {
     } else {
         match instance::acquire(UI_INSTANCE) {
             Ok(instance) => instance,
-            Err(_) => return platform::focus_existing_window(),
+            Err(_) => {
+                // The running process acts on Settings, Mail and message requests itself.
+                let arguments: Vec<String> = std::env::args().skip(1).collect();
+                platform::forward_arguments(&arguments);
+                return platform::focus_existing_window();
+            }
         }
     };
     if !demo {
@@ -119,6 +137,8 @@ fn main() {
             if demo {
                 let variant = if request.launch.empty {
                     demo::Variant::Empty
+                } else if request.launch.mail_access {
+                    demo::Variant::MailAccess
                 } else if request.launch.reconnect {
                     demo::Variant::Reconnect
                 } else {
@@ -148,14 +168,33 @@ fn main() {
                 model,
                 launch: request.launch.clone(),
             });
+            // Closing the window always ends this process. With "Keep running in the tray" off it
+            // also ends the tray; the tray's own agenda popup never does.
+            let ends_tray_too = !demo && !request.agenda;
             context
-                .on_window_closed(|context, _| {
+                .on_window_closed(move |context, _| {
                     if context.windows().is_empty() {
-                        tracing::info!(action = "last_window_closed");
+                        let keep_tray = Preferences::load_from_data_directory().close_to_tray;
+                        tracing::info!(action = "last_window_closed", keep_tray);
+                        if ends_tray_too && !keep_tray {
+                            platform::tray_command("--quit");
+                        }
                         context.quit();
                     }
                 })
                 .detach();
+            if !demo {
+                // Later UI processes (a toast click, the tray menu) hand their request over here.
+                let (sender, requests) = async_channel::unbounded();
+                platform::listen(sender);
+                context
+                    .spawn(async move |context| {
+                        while let Ok(arguments) = requests.recv().await {
+                            context.update(|context| forwarded_request(arguments, context));
+                        }
+                    })
+                    .detach();
+            }
             if request.agenda {
                 open_agenda(context);
             } else {
@@ -167,6 +206,23 @@ fn main() {
                 elapsed_ms = started.elapsed().as_millis() as u64
             );
         });
+}
+
+/// A request from a later UI process: show the main window (also when this process only shows
+/// the tray's agenda popup) and apply the Settings, Mail or message part of it.
+fn forwarded_request(arguments: Vec<String>, context: &mut App) {
+    let request = Request::from_arguments(arguments.into_iter());
+    context.global_mut::<DesktopState>().launch = request.launch.clone();
+    open_main(context);
+    let handle = context.global::<DesktopState>().main;
+    let view = context.global::<DesktopState>().view.clone();
+    if let (Some(handle), Some(view)) = (handle, view) {
+        let _ = handle.update(context, |_, window, context| {
+            view.update(context, |app, context| {
+                app.apply_forwarded(&request.launch, window, context)
+            })
+        });
+    }
 }
 
 pub fn open_main(context: &mut App) {
@@ -298,6 +354,10 @@ mod tests {
             Some("google")
         );
         assert_eq!(request(&["--mail"]).launch.module, Module::Mail);
+        let message = request(&["--mail-message=gmail:account:abc"]).launch;
+        assert_eq!(message.module, Module::Mail);
+        assert_eq!(message.mail_message.as_deref(), Some("gmail:account:abc"));
+        assert_eq!(request(&["--mail-message="]).launch.mail_message, None);
         let open = request(&["--mail-open"]).launch;
         assert!(open.mail_open && !open.mail_compose && open.module == Module::Mail);
         let compose = request(&["--mail-compose"]).launch;
@@ -310,6 +370,8 @@ mod tests {
     fn demo_flags_never_leave_demo_half_set() {
         let plain = request(&["--demo"]);
         assert!(plain.launch.demo && !plain.launch.reconnect);
+        let access = request(&["--demo=mail-access"]).launch;
+        assert!(access.demo && access.mail_access && access.module == Module::Mail);
         let broken = request(&["--demo=reconnect"]);
         assert!(broken.launch.demo && broken.launch.reconnect);
     }

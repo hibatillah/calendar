@@ -129,6 +129,13 @@ pub fn mail_message_key(account_id: &str, message_id: &str) -> String {
     format!("gmail:{account_id}:{message_id}")
 }
 
+/// Inverse of [`mail_message_key`]: `(account_id, message_id)`. Neither part contains `:`.
+pub fn parse_mail_message_key(key: &str) -> Option<(&str, &str)> {
+    let (account_id, message_id) = key.strip_prefix("gmail:")?.split_once(':')?;
+
+    (!account_id.is_empty() && !message_id.is_empty()).then_some((account_id, message_id))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -167,6 +174,16 @@ mod tests {
         let accounts = [account("a", 0), account("b", 2)];
 
         assert_eq!(next_color_index(&accounts), 1);
+    }
+
+    #[test]
+    fn mail_keys_round_trip_and_reject_anything_else() {
+        let key = mail_message_key("1234", "18c0ffee");
+
+        assert_eq!(parse_mail_message_key(&key), Some(("1234", "18c0ffee")));
+        for bad in ["", "gmail:", "gmail:a", "gmail::m", "gmail:a:", "other:a:m"] {
+            assert_eq!(parse_mail_message_key(bad), None, "{bad}");
+        }
     }
 
     #[test]

@@ -216,12 +216,11 @@ impl Syncer {
                 Err(WriteError::Unknown)
             }
             Err(error) => {
-                if error == brief_google::Error::Unauthorized {
-                    self.access_tokens.remove(&request.account_id);
-                }
+                let error = Error::Google(error);
+                self.forget_token_after(&request.account_id, &error);
                 store.finish_operation(&operation, OperationState::Failed, None)?;
 
-                Err(Error::Google(error).into())
+                Err(error.into())
             }
         }
     }

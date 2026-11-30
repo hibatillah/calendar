@@ -1,15 +1,18 @@
-//! The compose panel: new message, reply, reply all and forward. Send stays disabled until the
-//! first-release checks pass (`SENDING_ENABLED`); everything else in the form works.
+//! The compose panel: new message, reply, reply all and forward, and what comes back from the
+//! service (a body, a send, a draft). Send and Save draft stay disabled until the first-release
+//! checks pass (`SENDING_ENABLED`); everything else in the form works.
 
 use super::mailbox::plain_text;
 use super::settings::SENDING_ENABLED;
 use super::*;
 use crate::mail::Compose;
+use crate::service::MailEvent;
 use crate::widgets::{
-    Tone, banner, chip, disabled, ghost_button, icon, kbd_on_accent, muted_text, nav_button,
-    overlay_shadow, small_primary_button_with,
+    Tone, banner, chip, disabled, ghost_button, icon, muted_text, nav_button, overlay_shadow,
+    small_primary_button_with,
 };
 use brief_mail::ComposeDraft;
+use brief_sync::{SendError, SendRequest};
 use gpui_kit::component::input::{Textarea, TextareaState};
 
 impl Shell {
@@ -20,14 +23,43 @@ impl Shell {
         window: &mut Window,
         context: &mut Context<Self>,
     ) {
+        if self.mail.compose.is_some() && !self.compose_is_empty(context) {
+            self.mail.notice =
+                Some("Send or discard the message you are writing before starting another.".into());
+            return context.notify();
+        }
+        // A reply or forward is written from the account that received the message; it never
+        // quietly switches to another sender.
+        if let Some(requested) = draft
+            .as_ref()
+            .filter(|draft| !draft.from_account_id.is_empty())
+            && !self
+                .mail
+                .account(&requested.from_account_id)
+                .is_some_and(|account| account.can_send())
+        {
+            let email = self
+                .mail
+                .account(&requested.from_account_id)
+                .map_or("that account", |account| account.email.as_str())
+                .to_owned();
+            self.mail.notice = Some(format!(
+                "Reconnect {email} before writing from it. Mail is not sent from another account."
+            ));
+            return context.notify();
+        }
         let default_account = self
             .mail
             .accounts
             .iter()
-            .find(|account| account.active)
+            .find(|account| account.can_send())
             .map(|account| account.account_id.clone());
         let Some(default_account) = default_account else {
-            return;
+            self.mail.notice = Some(
+                "No account can send mail yet. Add Gmail access or reconnect an account in Settings."
+                    .into(),
+            );
+            return context.notify();
         };
         let draft = draft.unwrap_or_else(|| ComposeDraft {
             from_account_id: default_account.clone(),
@@ -71,6 +103,10 @@ impl Shell {
             subject,
             body,
             show_cc,
+            reply_to: None,
+            in_flight: None,
+            unknown_send: false,
+            confirm_discard: false,
             notice: None,
         });
         to.focus_handle(context).focus(window, context);
@@ -88,7 +124,14 @@ impl Shell {
         };
         let mut draft =
             ComposeDraft::reply(&message.from_address, &message.subject, &message.account_id);
-        if all && let Some(body) = &self.mail.body {
+        let reply_to = message.message_key.clone();
+        if all && self.mail.ready_body().is_none() {
+            // The Cc list is in the body; replying to everyone without it would drop people.
+            self.mail.notice =
+                Some("The message is still loading. Try Reply all again in a moment.".into());
+            return context.notify();
+        }
+        if all && let Some(body) = self.mail.ready_body() {
             draft.cc = body
                 .cc
                 .split([',', ';'])
@@ -97,14 +140,19 @@ impl Shell {
                 .collect();
         }
         self.open_compose(Some(draft), window, context);
+        if let Some(compose) = &mut self.mail.compose {
+            compose.reply_to = Some(reply_to);
+        }
     }
 
     pub(super) fn compose_forward(&mut self, window: &mut Window, context: &mut Context<Self>) {
         let (Some(message), Some(body)) = (
             self.mail.selected_message().cloned(),
-            self.mail.body.clone(),
+            self.mail.ready_body().cloned(),
         ) else {
-            return;
+            self.mail.notice =
+                Some("The message is still loading. Try Forward again in a moment.".into());
+            return context.notify();
         };
         let subject = if message.subject.to_lowercase().starts_with("fwd:") {
             message.subject.clone()
@@ -132,12 +180,30 @@ impl Shell {
             return div().into_any_element();
         };
         let draft = self.mail.draft(context).unwrap_or_default();
-        let can_send = draft.can_send() && SENDING_ENABLED;
+        let sender_ready = self
+            .mail
+            .account(&compose.from_account_id)
+            .is_some_and(|account| account.can_send());
+        let idle = compose.in_flight.is_none();
+        let can_send = draft.can_send() && SENDING_ENABLED && idle && sender_ready;
+        let can_save = SENDING_ENABLED
+            && idle
+            && sender_ready
+            && (!draft.to.is_empty()
+                || !draft.subject.trim().is_empty()
+                || !draft.body.trim().is_empty());
+        let send_label = if !idle {
+            "Sending…"
+        } else if compose.unknown_send {
+            "Send again"
+        } else {
+            "Send"
+        };
         let senders: Vec<_> = self
             .mail
             .accounts
             .iter()
-            .filter(|account| account.active)
+            .filter(|account| account.can_send())
             .collect();
         let row = |label: &'static str, content: AnyElement| {
             div()
@@ -159,8 +225,7 @@ impl Shell {
                 .items_center()
                 .gap(px(6.0))
                 .child(icon("icons/send.svg", 14.0, palette.accent_foreground))
-                .child("Send")
-                .child(kbd_on_accent("Ctrl Enter")),
+                .child(send_label),
         );
 
         div()
@@ -207,9 +272,7 @@ impl Shell {
                     )
                     .child(nav_button("compose-close", "icons/x.svg", 14.0).on_click(
                         context.listener(|app, _, window, context| {
-                            app.mail.compose = None;
-                            app.focus.focus(window, context);
-                            context.notify();
+                            app.request_discard(window, context)
                         }),
                     )),
             )
@@ -291,7 +354,7 @@ impl Shell {
                 element.child(div().px_4().pb_2().child(banner(
                     Tone::Warning,
                     "icons/lock.svg",
-                    "Sending is turned off in this build. Drafts stay on this screen only.",
+                    "Sending and saving drafts are turned off in this build. Nothing leaves this screen.",
                 )))
             })
             .child(
@@ -311,26 +374,219 @@ impl Shell {
                         element.child(muted_text(notice))
                     })
                     .child(div().flex_1())
+                    .child(if can_save {
+                        ghost_button("compose-save-draft", "Save draft").on_click(
+                            context.listener(|app, _, _, context| app.compose_save_draft(context)),
+                        )
+                    } else {
+                        disabled(ghost_button("compose-save-draft", "Save draft"))
+                    })
                     .child(
-                        ghost_button("compose-discard", "Discard").on_click(context.listener(
-                            |app, _, window, context| {
-                                app.mail.compose = None;
-                                app.focus.focus(window, context);
-                                context.notify();
+                        ghost_button(
+                            "compose-discard",
+                            if compose.confirm_discard {
+                                "Discard draft?"
+                            } else {
+                                "Discard"
                             },
-                        )),
+                        )
+                        .on_click(context.listener(|app, _, window, context| {
+                            app.request_discard(window, context)
+                        })),
                     )
                     .child(if can_send {
-                        send.on_click(context.listener(|app, _, _, context| {
-                            if let Some(compose) = &mut app.mail.compose {
-                                compose.notice = Some("Sending is not implemented yet.".into());
-                            }
-                            context.notify();
-                        }))
+                        send.on_click(
+                            context.listener(|app, _, _, context| app.compose_send(context)),
+                        )
                     } else {
                         disabled(send)
                     }),
             )
             .into_any_element()
+    }
+}
+
+/// What the user is told about a send that did not complete.
+fn send_failure_text(error: &SendError) -> String {
+    match error {
+        SendError::Unknown => "Brief could not confirm that this message was sent. Check Sent in Gmail before sending it again."
+            .into(),
+        other => other.to_string(),
+    }
+}
+
+impl Shell {
+    /// Starts one send attempt with a new operation id. Callers check `SENDING_ENABLED`; the id is
+    /// never reused, so an answer of `SendError::Unknown` cannot lead to a second send of the same
+    /// attempt.
+    pub(super) fn compose_send(&mut self, context: &mut Context<Self>) {
+        self.compose_submit(false, context);
+    }
+
+    pub(super) fn compose_save_draft(&mut self, context: &mut Context<Self>) {
+        self.compose_submit(true, context);
+    }
+
+    fn compose_submit(&mut self, as_draft: bool, context: &mut Context<Self>) {
+        let Some(draft) = self.mail.draft(context) else {
+            return;
+        };
+        let Some(compose) = &mut self.mail.compose else {
+            return;
+        };
+        if compose.in_flight.is_some() {
+            return;
+        }
+        if self.demo {
+            compose.notice = Some("Demo mode does not send or save mail.".into());
+            return context.notify();
+        }
+        if !as_draft && !draft.can_send() {
+            compose.notice = Some("Add a recipient and a subject or a message.".into());
+            return context.notify();
+        }
+        let operation_id = uuid::Uuid::new_v4().to_string();
+        compose.in_flight = Some(operation_id.clone());
+        compose.notice = None;
+        let request = SendRequest {
+            account_id: draft.from_account_id.clone(),
+            operation_id,
+            draft,
+            reply_to: compose.reply_to.clone(),
+        };
+        tracing::info!(
+            action = if as_draft {
+                "mail_draft_requested"
+            } else {
+                "mail_send_requested"
+            },
+            operation_id = %request.operation_id
+        );
+        if as_draft {
+            self.handle.save_mail_draft(request);
+        } else {
+            self.handle.send_mail(request);
+        }
+        context.notify();
+    }
+
+    /// Applies what the service reported: a body, a finished send or draft, new Inbox mail.
+    pub(super) fn handle_mail_events(
+        &mut self,
+        events: Vec<MailEvent>,
+        context: &mut Context<Self>,
+    ) {
+        for event in events {
+            match event {
+                MailEvent::Body {
+                    message_key,
+                    result,
+                } => self.mail.body_arrived(&message_key, result),
+                MailEvent::Sent(outcome) => {
+                    self.finish_send(&outcome.operation_id, outcome.outcome.map(|_| ()))
+                }
+                MailEvent::DraftSaved {
+                    operation_id,
+                    result,
+                } => self.finish_draft(&operation_id, result),
+                MailEvent::NewInbox(arrived) => {
+                    self.mail.notice = Some(match (arrived.count, arrived.messages.first()) {
+                        (1, Some(item)) => format!("New mail from {}: {}", item.from, item.subject),
+                        (count, Some(item)) => format!(
+                            "{count} new messages. Latest from {}: {}",
+                            item.from, item.subject
+                        ),
+                        (count, None) => format!("{count} new messages."),
+                    });
+                }
+            }
+        }
+        context.notify();
+    }
+
+    fn compose_owns(&self, operation_id: &str) -> bool {
+        self.mail
+            .compose
+            .as_ref()
+            .is_some_and(|compose| compose.in_flight.as_deref() == Some(operation_id))
+    }
+
+    fn finish_send(&mut self, operation_id: &str, outcome: Result<(), SendError>) {
+        let owns = self.compose_owns(operation_id);
+        tracing::info!(
+            action = "mail_send_finished",
+            operation_id,
+            ok = outcome.is_ok(),
+            unknown = matches!(outcome, Err(SendError::Unknown))
+        );
+        match outcome {
+            Ok(()) => {
+                if owns {
+                    self.mail.compose = None;
+                }
+                self.mail.notice =
+                    Some("Message sent. It shows in Sent after the next sync.".into());
+            }
+            Err(error) if owns => {
+                if let Some(compose) = &mut self.mail.compose {
+                    compose.in_flight = None;
+                    compose.unknown_send = matches!(error, SendError::Unknown);
+                    compose.notice = Some(send_failure_text(&error));
+                }
+            }
+            Err(error) => self.mail.notice = Some(send_failure_text(&error)),
+        }
+    }
+
+    fn finish_draft(&mut self, operation_id: &str, result: Result<String, String>) {
+        let owns = self.compose_owns(operation_id);
+        match result {
+            Ok(_) => {
+                if owns {
+                    self.mail.compose = None;
+                }
+                self.mail.notice = Some("Draft saved to Gmail.".into());
+            }
+            Err(reason) => {
+                let text = format!("The draft was not saved: {reason}");
+                match &mut self.mail.compose {
+                    Some(compose) if owns => {
+                        compose.in_flight = None;
+                        compose.notice = Some(text);
+                    }
+                    _ => self.mail.notice = Some(text),
+                }
+            }
+        }
+    }
+}
+
+impl Shell {
+    /// Nothing typed yet: the form can be closed without asking.
+    pub(super) fn compose_is_empty(&self, context: &App) -> bool {
+        self.mail.draft(context).is_none_or(|draft| {
+            draft.to.is_empty()
+                && draft.cc.is_empty()
+                && draft.subject.trim().is_empty()
+                && draft.body.trim().is_empty()
+        })
+    }
+
+    /// Closes the form. A draft with text is only thrown away on the second request, so one stray
+    /// click or Escape never loses it.
+    pub(super) fn request_discard(&mut self, window: &mut Window, context: &mut Context<Self>) {
+        let confirmed = self
+            .mail
+            .compose
+            .as_ref()
+            .is_some_and(|compose| compose.confirm_discard);
+        if self.compose_is_empty(context) || confirmed {
+            self.mail.compose = None;
+            self.focus.focus(window, context);
+        } else if let Some(compose) = &mut self.mail.compose {
+            compose.confirm_discard = true;
+            compose.notice = Some("Discard this draft? Press Discard (or Esc) again.".into());
+        }
+        context.notify();
     }
 }

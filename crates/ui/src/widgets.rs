@@ -132,7 +132,13 @@ pub fn danger_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -
 /// A button that cannot be pressed: muted with the arrow cursor. It must not set `hover` again
 /// (GPUI asserts one hover style per element); build it without a click handler.
 pub fn disabled(element: Stateful<Div>) -> Stateful<Div> {
-    element.opacity(0.4).cursor_default()
+    // A transparent layer on top takes the pointer, so the control underneath shows no hover
+    // feedback and cannot be clicked.
+    element
+        .relative()
+        .opacity(0.4)
+        .cursor_default()
+        .child(div().absolute().inset_0().cursor_default().occlude())
 }
 
 /// Checkbox state: `Mixed` is an account whose calendars are only partly shown.
@@ -364,7 +370,10 @@ pub fn banner_with(tone: Tone, icon_path: &'static str, content: impl IntoElemen
     let (background, foreground): (Hsla, u32) = match tone {
         Tone::Info => (rgb(palette.sidebar_accent).into(), palette.muted),
         Tone::Accent => (accent_subtle(), palette.accent),
-        Tone::Warning => (rgb(0xF6B93B).opacity(0.14).into(), 0xb7791f),
+        Tone::Warning => (
+            rgb(crate::theme::SUNLIGHT).opacity(0.14).into(),
+            crate::theme::mix(crate::theme::SUNLIGHT, palette.foreground, 0.35),
+        ),
         Tone::Danger => (
             rgb(palette.destructive)
                 .opacity(if palette.dark { 0.14 } else { 0.08 })

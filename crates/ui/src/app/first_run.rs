@@ -178,12 +178,7 @@ impl Shell {
                 .child(text)
         };
         let save = large(primary_button("first-run-save", "Save client")).on_click(
-            context.listener(|app, _, window, context| {
-                app.save_google_client(window, context);
-                if matches!(app.client_form.status, Some(Ok(_))) {
-                    app.set_first_run_step(Step::SignIn, context);
-                }
-            }),
+            context.listener(|app, _, window, context| app.save_google_client(window, context)),
         );
 
         div()

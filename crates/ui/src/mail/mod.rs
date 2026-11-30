@@ -1,44 +1,127 @@
 //! Mail view state: which messages the list holds, the scope and search, the open message and the
-//! compose form. Where messages come from is a `MailSource`; this build ships an empty source and
-//! the demo source, because Gmail sync is a later milestone.
+//! compose form. Where messages come from is a `MailSource`: Gmail (the cached mailbox of the
+//! latest snapshot plus bodies loaded on demand through the service) or the demo's sample inbox.
 
-use crate::service::Snapshot;
+use crate::service::{Handle, MailAccountState, Snapshot};
 use brief_mail::{ComposeDraft, Folder, MessageBody, MessageSummary, Scope, matches_query};
 use chrono::{DateTime, Utc};
 use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::{prelude::*, *};
+use std::collections::{HashSet, VecDeque};
+use std::sync::Arc;
 
-/// Supplies messages to the mail view. A Gmail-backed source replaces these without any change to
-/// the screens.
-pub trait MailSource {
-    fn messages(&self, now: DateTime<Utc>) -> Vec<MessageSummary>;
-    fn body(&self, summary: &MessageSummary) -> MessageBody;
-    /// Shown in the list area when there is nothing to list and the source says why.
-    fn status(&self) -> Option<&'static str>;
+/// How many opened bodies the Gmail source keeps in memory; the service cache has the rest.
+const KEPT_BODIES: usize = 8;
+
+/// What the reader has for the selected message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BodyState {
+    Loading,
+    Ready(MessageBody),
+    Failed(String),
 }
 
-/// Mail is not wired to Gmail in this build: no messages and an honest status line.
-pub struct EmptySource;
+/// Supplies messages to the mail view.
+pub trait MailSource {
+    fn messages(&self, now: DateTime<Utc>) -> Vec<MessageSummary>;
+    /// The reader content, or `None` when it has to be requested first.
+    fn body(&self, summary: &MessageSummary) -> Option<BodyState>;
+    /// Why the list is empty, when the source knows.
+    fn status(&self, accounts: &[MailAccount]) -> Option<String>;
+    /// Whether read, archive, trash and star may change the in-memory list. Gmail has no write path
+    /// for them yet, so a local change would silently revert at the next snapshot.
+    fn local_actions(&self) -> bool;
+    /// A new snapshot arrived; true when the messages changed.
+    fn snapshot_changed(&mut self, _snapshot: &Arc<Snapshot>) -> bool {
+        false
+    }
+    fn body_requested(&mut self, _message_key: &str) {}
+    fn body_arrived(&mut self, _message_key: &str, _result: Result<Option<MessageBody>, String>) {}
+}
 
-impl MailSource for EmptySource {
+/// The cached Gmail mailbox. Bodies come from `Handle::load_message_body`.
+#[derive(Default)]
+pub struct GmailSource {
+    snapshot: Option<Arc<Snapshot>>,
+    bodies: VecDeque<(String, MessageBody)>,
+    loading: HashSet<String>,
+    failures: Vec<(String, String)>,
+}
+
+impl MailSource for GmailSource {
     fn messages(&self, _: DateTime<Utc>) -> Vec<MessageSummary> {
-        Vec::new()
+        self.snapshot
+            .as_ref()
+            .map(|snapshot| snapshot.mail.messages.clone())
+            .unwrap_or_default()
     }
 
-    fn body(&self, summary: &MessageSummary) -> MessageBody {
-        MessageBody {
-            message_key: summary.message_key.clone(),
-            to: String::new(),
-            cc: String::new(),
-            blocks: Vec::new(),
-            attachments: Vec::new(),
+    fn body(&self, summary: &MessageSummary) -> Option<BodyState> {
+        let key = &summary.message_key;
+        if let Some((_, body)) = self.bodies.iter().find(|(kept, _)| kept == key) {
+            return Some(BodyState::Ready(body.clone()));
         }
+        if let Some((_, reason)) = self.failures.iter().find(|(failed, _)| failed == key) {
+            return Some(BodyState::Failed(reason.clone()));
+        }
+
+        self.loading.contains(key).then_some(BodyState::Loading)
     }
 
-    fn status(&self) -> Option<&'static str> {
-        Some(
-            "Gmail sync is not part of this build yet. Start with --demo to look at the Mail screens with sample data.",
-        )
+    fn status(&self, accounts: &[MailAccount]) -> Option<String> {
+        let granted = || accounts.iter().filter(|account| account.active);
+        if let Some(MailAccountState::Failed(reason)) = granted()
+            .map(|account| &account.state)
+            .find(|state| matches!(state, MailAccountState::Failed(_)))
+        {
+            return Some(format!("Gmail could not be read: {reason}"));
+        }
+        if granted().any(|account| account.last_synced.is_none()) {
+            return Some("Reading your mail for the first time. This can take a minute.".into());
+        }
+
+        None
+    }
+
+    fn local_actions(&self) -> bool {
+        false
+    }
+
+    fn snapshot_changed(&mut self, snapshot: &Arc<Snapshot>) -> bool {
+        let changed = self
+            .snapshot
+            .as_ref()
+            .is_none_or(|previous| !Arc::ptr_eq(previous, snapshot));
+        if changed {
+            self.snapshot = Some(snapshot.clone());
+        }
+
+        changed
+    }
+
+    fn body_requested(&mut self, message_key: &str) {
+        self.failures.retain(|(failed, _)| failed != message_key);
+        self.loading.insert(message_key.to_owned());
+    }
+
+    fn body_arrived(&mut self, message_key: &str, result: Result<Option<MessageBody>, String>) {
+        self.loading.remove(message_key);
+        let failure = match result {
+            Ok(Some(body)) => {
+                self.bodies.retain(|(kept, _)| kept != message_key);
+                self.bodies.push_back((message_key.to_owned(), body));
+                while self.bodies.len() > KEPT_BODIES {
+                    self.bodies.pop_front();
+                }
+                return;
+            }
+            Ok(None) => "Gmail no longer has this message.".to_owned(),
+            Err(reason) => reason,
+        };
+        self.failures.push((message_key.to_owned(), failure));
+        if self.failures.len() > KEPT_BODIES {
+            self.failures.remove(0);
+        }
     }
 }
 
@@ -50,12 +133,16 @@ impl MailSource for DemoSource {
         crate::demo::messages(now)
     }
 
-    fn body(&self, summary: &MessageSummary) -> MessageBody {
-        crate::demo::body(summary)
+    fn body(&self, summary: &MessageSummary) -> Option<BodyState> {
+        Some(BodyState::Ready(crate::demo::body(summary)))
     }
 
-    fn status(&self) -> Option<&'static str> {
+    fn status(&self, _: &[MailAccount]) -> Option<String> {
         None
+    }
+
+    fn local_actions(&self) -> bool {
+        true
     }
 }
 
@@ -65,9 +152,19 @@ pub struct MailAccount {
     pub account_id: String,
     pub email: String,
     pub color: u32,
-    /// Gmail is allowed and turned on for this account.
+    /// Gmail is granted and turned on: the account's cached mail is listed.
     pub active: bool,
+    /// Google ended the sign-in or the Gmail permission; the cached mail stays readable.
     pub needs_reconnect: bool,
+    pub state: MailAccountState,
+    pub last_synced: Option<DateTime<Utc>>,
+}
+
+impl MailAccount {
+    /// Mail can be sent from this account.
+    pub fn can_send(&self) -> bool {
+        self.active && !self.needs_reconnect
+    }
 }
 
 /// Compose form inputs; `ComposeDraft` is built from them on demand.
@@ -78,23 +175,37 @@ pub struct Compose {
     pub subject: Entity<InputState>,
     pub body: Entity<TextareaState>,
     pub show_cc: bool,
-    /// Why the last Send or Discard did nothing, shown inside the form.
+    /// `gmail:<account_id>:<message_id>` of the message being answered, for threading.
+    pub reply_to: Option<String>,
+    /// Operation id of the send or draft save in flight; the form is locked until it answers.
+    pub in_flight: Option<String>,
+    /// A send whose outcome is unknown: the message may already be sent. The next send is a new
+    /// attempt with a new operation id, never a retry of this one.
+    pub unknown_send: bool,
+    /// The next discard request throws the draft away (the first one only asked).
+    pub confirm_discard: bool,
+    /// Why the last Send, Save draft or Discard did nothing, shown inside the form.
     pub notice: Option<String>,
 }
 
 pub struct MailState {
     source: Box<dyn MailSource>,
+    handle: Handle,
     pub messages: Vec<MessageSummary>,
     pub scope: Scope,
     pub search: Entity<InputState>,
     pub selected: Option<String>,
-    pub body: Option<MessageBody>,
+    pub body: Option<BodyState>,
     pub accounts: Vec<MailAccount>,
     pub compose: Option<Compose>,
+    /// A message to open as soon as the cache lists it (a clicked toast).
+    pub pending_open: Option<String>,
+    /// The result of the last send or draft save, shown once above the list.
+    pub notice: Option<String>,
 }
 
 impl MailState {
-    pub fn new<T: 'static>(window: &mut Window, context: &mut Context<T>) -> Self {
+    pub fn new<T: 'static>(window: &mut Window, context: &mut Context<T>, handle: Handle) -> Self {
         let search =
             context.new(|context| InputState::new(window, context).placeholder("Search mail"));
         context
@@ -102,7 +213,8 @@ impl MailState {
             .detach();
 
         Self {
-            source: Box::new(EmptySource),
+            source: Box::<GmailSource>::default(),
+            handle,
             messages: Vec::new(),
             scope: Scope::AllInboxes,
             search,
@@ -110,6 +222,8 @@ impl MailState {
             body: None,
             accounts: Vec::new(),
             compose: None,
+            pending_open: None,
+            notice: None,
         }
     }
 
@@ -120,22 +234,91 @@ impl MailState {
         self.body = None;
     }
 
-    pub fn status(&self) -> Option<&'static str> {
-        self.source.status()
+    pub fn status(&self) -> Option<String> {
+        self.source.status(&self.accounts)
     }
 
-    /// Accounts changed in the snapshot: keep the sidebar list in step and drop a scope whose
-    /// account no longer exists.
-    pub fn accounts_changed(&mut self, snapshot: &Snapshot) {
+    pub fn local_actions(&self) -> bool {
+        self.source.local_actions()
+    }
+
+    /// The loaded reader content of the open message.
+    pub fn ready_body(&self) -> Option<&MessageBody> {
+        match &self.body {
+            Some(BodyState::Ready(body)) => Some(body),
+            _ => None,
+        }
+    }
+
+    /// A new snapshot: keep the sidebar accounts in step, drop a scope whose account is gone and
+    /// take the new message list, keeping the open message when it is still cached.
+    pub fn snapshot_changed(&mut self, snapshot: &Arc<Snapshot>) {
+        self.accounts_changed(snapshot);
+        if self.source.snapshot_changed(snapshot) {
+            self.messages = self.source.messages(Utc::now());
+            if let Some(key) = &self.selected
+                && !self
+                    .messages
+                    .iter()
+                    .any(|message| &message.message_key == key)
+            {
+                self.deselect();
+            }
+            self.open_pending();
+        }
+    }
+
+    /// Opens the message a clicked toast asked for, once the cache lists it. The request is given
+    /// up when the accounts have all synced and the message is still not there (it was deleted or
+    /// belongs to an account that is gone), and when the user opens another message first.
+    pub fn open_pending(&mut self) {
+        let Some(key) = self.pending_open.clone() else {
+            return;
+        };
+        if self
+            .messages
+            .iter()
+            .any(|message| message.message_key == key)
+        {
+            self.scope = Scope::AllInboxes;
+            self.select(&key, false);
+            self.pending_open = None;
+            return;
+        }
+        let mut granted = self.accounts.iter().filter(|account| account.active);
+        let settled = granted.clone().next().is_some()
+            && granted.all(|account| account.last_synced.is_some());
+        if settled {
+            self.pending_open = None;
+        }
+    }
+
+    fn accounts_changed(&mut self, snapshot: &Snapshot) {
         let accounts: Vec<MailAccount> = snapshot
             .accounts
             .iter()
-            .map(|account| MailAccount {
-                account_id: account.account_id.clone(),
-                email: account.email.clone(),
-                color: account.color(),
-                active: account.mail_active(),
-                needs_reconnect: account.needs_reconnect(),
+            .map(|account| {
+                let status = snapshot.mail.status(&account.account_id);
+                let state = status.map_or_else(
+                    || {
+                        if account.gmail_modify {
+                            MailAccountState::Ready
+                        } else {
+                            MailAccountState::NotGranted
+                        }
+                    },
+                    |status| status.state.clone(),
+                );
+                MailAccount {
+                    account_id: account.account_id.clone(),
+                    email: account.email.clone(),
+                    color: account.color(),
+                    active: account.gmail_modify && account.mail_enabled,
+                    needs_reconnect: account.needs_reconnect()
+                        || state == MailAccountState::NeedsReconnect,
+                    state,
+                    last_synced: status.and_then(|status| status.last_synced),
+                }
             })
             .collect();
         if accounts == self.accounts {
@@ -149,6 +332,16 @@ impl MailState {
                 .any(|account| &account.account_id == account_id)
         {
             self.scope = Scope::AllInboxes;
+        }
+    }
+
+    /// The answer to `Handle::load_message_body`.
+    pub fn body_arrived(&mut self, message_key: &str, result: Result<Option<MessageBody>, String>) {
+        self.source.body_arrived(message_key, result);
+        if self.selected.as_deref() == Some(message_key)
+            && let Some(summary) = self.selected_message().cloned()
+        {
+            self.body = self.source.body(&summary);
         }
     }
 
@@ -208,7 +401,7 @@ impl MailState {
             .find(|message| &message.message_key == key)
     }
 
-    /// Opens a message: loads its body and, when asked, marks it read.
+    /// Opens a message: loads its body and, when asked and the source can keep it, marks it read.
     pub fn select(&mut self, message_key: &str, mark_read: bool) {
         let Some(index) = self
             .messages
@@ -217,11 +410,41 @@ impl MailState {
         else {
             return;
         };
-        if mark_read {
+        if mark_read && self.source.local_actions() {
             self.messages[index].unread = false;
         }
-        self.body = Some(self.source.body(&self.messages[index]));
+        if self.pending_open.as_deref() != Some(message_key) {
+            self.pending_open = None;
+        }
         self.selected = Some(message_key.to_owned());
+        self.body = Some(self.body_or_request(index));
+    }
+
+    fn body_or_request(&mut self, index: usize) -> BodyState {
+        if let Some(state) = self.source.body(&self.messages[index]) {
+            return state;
+        }
+        let key = self.messages[index].message_key.clone();
+        self.source.body_requested(&key);
+        self.handle.load_message_body(&key);
+
+        BodyState::Loading
+    }
+
+    /// Asks again for a body that failed to load.
+    pub fn reload_body(&mut self) {
+        let Some(key) = self.selected.clone() else {
+            return;
+        };
+        if self
+            .messages
+            .iter()
+            .any(|message| message.message_key == key)
+        {
+            self.source.body_requested(&key);
+            self.handle.load_message_body(&key);
+            self.body = Some(BodyState::Loading);
+        }
     }
 
     pub fn deselect(&mut self) {
@@ -251,12 +474,16 @@ impl MailState {
     }
 
     /// Applies a change to the open message, then moves to its neighbour if it left the list.
+    /// Only for sources that keep local changes (the demo).
     pub fn update_selected(
         &mut self,
         query: &str,
         mark_read: bool,
         change: impl FnOnce(&mut MessageSummary),
     ) {
+        if !self.source.local_actions() {
+            return;
+        }
         let Some(key) = self.selected.clone() else {
             return;
         };

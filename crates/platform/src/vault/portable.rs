@@ -30,3 +30,19 @@ pub fn delete(target: &str) -> Result<(), VaultError> {
 
     Ok(())
 }
+
+/// Full target names that start with `prefix`.
+pub fn list(prefix: &str) -> Result<Vec<String>, VaultError> {
+    Ok(ENTRIES
+        .lock()
+        .map_err(|_| VaultError)?
+        .as_ref()
+        .map(|entries| {
+            entries
+                .keys()
+                .filter(|target| target.starts_with(prefix))
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default())
+}

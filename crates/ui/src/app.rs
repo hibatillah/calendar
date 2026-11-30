@@ -63,10 +63,15 @@ pub struct Launch {
     pub reconnect: bool,
     /// Demo only: no account is connected yet.
     pub empty: bool,
+    /// Demo only: Calendar accounts that have not granted Gmail.
+    pub mail_access: bool,
     /// Demo only: open the newest message in the Mail reader.
     pub mail_open: bool,
     /// Demo only: open the compose panel.
     pub mail_compose: bool,
+    /// Open this message (`gmail:<account_id>:<message_id>`) as soon as the cache lists it; set by
+    /// a clicked new-mail toast.
+    pub mail_message: Option<String>,
 }
 
 pub struct Shell {
@@ -135,7 +140,10 @@ impl Shell {
                 let finished = model.update(context, |model, _| {
                     std::mem::take(&mut model.finished_writes)
                 });
+                let mail_events =
+                    model.update(context, |model, _| std::mem::take(&mut model.mail_events));
                 app.copy_model(model.read(context));
+                app.handle_mail_events(mail_events, context);
                 for result in finished {
                     app.finish_write(result, context);
                 }
@@ -153,7 +161,7 @@ impl Shell {
             })
             .detach();
         let client_form = settings::ClientForm::new(window, context);
-        let mail = MailState::new(window, context);
+        let mail = MailState::new(window, context, handle.clone());
 
         let mut app = Self {
             module: Module::Calendar,
@@ -217,8 +225,34 @@ impl Shell {
                 self.mail.select(&message_key, false);
             }
         }
+        if let Some(key) = &launch.mail_message {
+            self.module = Module::Mail;
+            self.mail.pending_open = Some(key.clone());
+            self.mail.open_pending();
+        }
         if launch.demo && launch.mail_compose {
             self.open_compose(None, window, context);
+        }
+        context.notify();
+    }
+
+    /// A request from a later UI process: the Settings page, Mail or one message it names. Leaves
+    /// everything else as the user has it.
+    pub fn apply_forwarded(
+        &mut self,
+        launch: &Launch,
+        window: &mut Window,
+        context: &mut Context<Self>,
+    ) {
+        if launch.module == Module::Mail || launch.mail_message.is_some() {
+            self.switch_module(Module::Mail, context);
+        }
+        if let Some(page) = &launch.settings {
+            self.open_settings(page, window, context);
+        }
+        if let Some(key) = &launch.mail_message {
+            self.mail.pending_open = Some(key.clone());
+            self.mail.open_pending();
         }
         context.notify();
     }
@@ -231,7 +265,7 @@ impl Shell {
         self.syncing = model.syncing;
         self.sign_in = model.sign_in.clone();
         self.store_error = model.error.clone();
-        self.mail.accounts_changed(&self.snapshot);
+        self.mail.snapshot_changed(&self.snapshot);
     }
 
     fn calendar_visible(&self, event: &CalendarEvent) -> bool {
@@ -259,6 +293,8 @@ impl Shell {
     }
 }
 
+#[cfg(all(test, feature = "ui-tests"))]
+mod mail_tests;
 #[cfg(all(test, feature = "ui-tests"))]
 mod tests;
 #[cfg(all(test, feature = "ui-tests"))]

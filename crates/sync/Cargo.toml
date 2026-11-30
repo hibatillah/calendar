@@ -7,20 +7,27 @@ license.workspace = true
 [features]
 # Lets other crates' tests open an in-memory cache.
 test-support = []
+# Encrypts the cache with SQLCipher (key protected by DPAPI). Building it needs a Windows-style
+# Perl on PATH (Strawberry Perl) because OpenSSL is compiled from source; see docs/architecture.md.
+sqlcipher = ["rusqlite/bundled-sqlcipher-vendored-openssl"]
 
 [dependencies]
 brief-calendar.workspace = true
 brief-google.workspace = true
+brief-mail.workspace = true
+brief-model.workspace = true
 brief-platform.workspace = true
 chrono.workspace = true
 chrono-tz.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 tracing.workspace = true
+uuid.workspace = true
 rusqlite = { version = "0.43", default-features = false, features = ["bundled"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.61", features = ["Globalization"] }
 
 [dev-dependencies]
+base64 = "0.22"
 brief-google = { workspace = true, features = ["test-support"] }
-serde_json.workspace = true
-uuid.workspace = true

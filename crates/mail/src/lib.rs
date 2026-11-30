@@ -2,9 +2,14 @@
 //! storage. Bodies reach the reader as a small block model, never as raw HTML, so remote content
 //! cannot load by construction.
 
+mod body;
+mod compose;
 mod display;
 mod filter;
+pub mod mime;
 
+pub use body::{blocks_from_html, blocks_from_plain};
+pub use compose::{ComposeError, MAX_MESSAGE_BYTES, Mailbox, OutgoingMessage, ReplyTo};
 pub use display::{SenderTile, received_label, sender_tile};
 pub use filter::{Scope, matches_query};
 

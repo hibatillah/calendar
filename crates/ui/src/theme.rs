@@ -14,6 +14,11 @@ use std::sync::RwLock;
 /// Brand sun colour: the Mail tab's unread dot and the logo's sun, nowhere else in the UI.
 pub const SUNLIGHT: u32 = 0xF6B93B;
 
+/// The dim layer behind a dialog.
+pub fn scrim() -> Hsla {
+    hsla(0.0, 0.0, 0.0, 0.35)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Palette {
     pub dark: bool,

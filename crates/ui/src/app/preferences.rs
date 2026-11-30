@@ -11,9 +11,9 @@ pub struct Preferences {
     pub tray_all_day: bool,
     pub working_hours: WorkingHours,
     pub theme: ThemeChoice,
-    /// Toasts for event reminders. Stored now; the tray sends them in a later milestone.
+    /// Toasts for event reminders; the tray reads this.
     pub reminders: bool,
-    /// Toasts for new Inbox mail. Stored now; the tray sends them in a later milestone.
+    /// Toasts for new Inbox mail; the tray reads this.
     pub mail_toasts: bool,
     pub start_with_windows: bool,
     pub close_to_tray: bool,
@@ -172,10 +172,13 @@ impl Preferences {
 
     pub fn save(&self) {
         let Some(path) = &self.path else { return };
+        // Written next to the file and renamed over it, so the tray never reads half a document.
+        let temporary = path.with_extension("json.tmp");
         let written = path
             .parent()
             .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|()| std::fs::write(path, serde_json::to_vec(self).unwrap_or_default()));
+            .and_then(|()| std::fs::write(&temporary, serde_json::to_vec(self).unwrap_or_default()))
+            .and_then(|()| std::fs::rename(&temporary, path));
         if let Err(error) = written {
             tracing::warn!(%error, "Could not save preferences");
         }
@@ -221,6 +224,8 @@ mod tests {
 
         let loaded = Preferences::load(Some(path.clone()));
         assert!(loaded.sunday_first && !loaded.tray_all_day);
+        // Written through a temporary file that is renamed over the real one.
+        assert!(!path.with_extension("json.tmp").exists());
 
         std::fs::write(&path, r#"{"sunday_first":true,"old_option":1}"#).unwrap();
         let loaded = Preferences::load(Some(path.clone()));

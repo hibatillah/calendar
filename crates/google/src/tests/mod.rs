@@ -151,6 +151,7 @@ fn google(fake: &Fake) -> Google {
         userinfo: format!("{}/userinfo", fake.origin),
         revoke: format!("{}/revoke", fake.origin),
         api: format!("{}/calendar/v3", fake.origin),
+        gmail: format!("{}/gmail/v1", fake.origin),
     };
 
     google
@@ -184,4 +185,5 @@ fn configuration_needs_a_client_id_shape_and_a_secret() {
 }
 
 mod api;
+mod gmail;
 mod sign_in;

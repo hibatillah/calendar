@@ -2,34 +2,38 @@
 //! no async runtime, so its idle memory stays small. The UI is a separate process that this one
 //! starts on demand; while it runs it owns syncing and this process only re-reads the cache.
 //!
-//! Threads: the main thread (Win32 message loop, tray icon) and one worker thread (the
-//! `brief-sync` scheduler, one wake every five minutes plus "Sync now"). No timers.
+//! It also shows Windows toasts (event reminders, new Inbox mail), keeps the "Start with Windows"
+//! entry in step with the preference and, for the UI process, ends itself on request.
+//!
+//! Threads: the main thread (Win32 message loop, tray icon) and one worker thread that blocks until
+//! the next poll (every five minutes, or "Sync now") or the next reminder. No timers.
+//!
+//! Command line (handled before the single-instance check, then the process exits):
+//! `--quit` ends the running tray; `--autostart=on|off` writes or removes the Run entry.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod autostart;
+mod control;
+mod preferences;
+mod reminders;
 mod summary;
+mod toast;
+mod worker;
 
-use brief_google::Google;
 use brief_platform::{
     instance::{self, TRAY_INSTANCE, UI_INSTANCE},
     logging,
-    paths::data_directory,
-    vault::{GOOGLE_SERVICE, Vault},
 };
-use brief_sync::{
-    Store, Syncer, google_config,
-    scheduler::{self, Message, Mode},
-};
-use chrono::{Duration, Utc};
-use chrono_tz::Tz;
+use brief_sync::{migrate_legacy_data, scheduler::Message};
+use preferences::TrayPreferences;
 use std::sync::{Arc, Mutex, mpsc};
-use summary::{Summary, summarize};
+use summary::Summary;
 use tray_icon::{
     Icon, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent,
     menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
 };
 use windows::{
     Win32::{
-        Foundation::{LPARAM, WPARAM},
         System::{
             Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW},
             Threading::GetCurrentThreadId,
@@ -38,7 +42,7 @@ use windows::{
             HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext},
             WindowsAndMessaging::{
                 DispatchMessageW, GetMessageW, GetSystemMetrics, MSG, PM_NOREMOVE, PeekMessageW,
-                PostThreadMessageW, SM_CXSMICON, TranslateMessage, WM_APP,
+                SM_CXSMICON, TranslateMessage, WM_APP,
             },
         },
     },
@@ -46,23 +50,70 @@ use windows::{
 };
 
 const UI_EXECUTABLE: &str = "brief-ui.exe";
+const QUIT_LABEL: &str = "Quit";
+const QUIT_LABEL_WINDOW_OPEN: &str = "Quit tray (window stays open)";
 /// Icon resource ids embedded by `build.rs`: the glyph for a dark and for a light taskbar.
 const TRAY_ICON_DARK_TASKBAR: u16 = 2;
 const TRAY_ICON_LIGHT_TASKBAR: u16 = 3;
-/// How far ahead the "Next" item looks into the cache.
-const LOOKAHEAD: Duration = Duration::days(14);
 
 type SharedSummary = Arc<Mutex<Summary>>;
 
+/// The commands another process can give `brief.exe`; `true` when one was handled.
+fn run_command(argument: Option<&str>) -> bool {
+    match argument {
+        Some("--quit") => {
+            // A tray that has just started may not have its control window yet; wait for it briefly.
+            for _ in 0..10 {
+                if control::request_quit() || !instance::is_running(TRAY_INSTANCE) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+        }
+        Some(flag @ ("--autostart=on" | "--autostart=off")) => {
+            if let Ok(executable) = std::env::current_exe() {
+                let _ = autostart::apply(flag.ends_with("on"), &executable);
+            }
+        }
+        _ => return false,
+    }
+
+    true
+}
+
 fn main() {
+    // Per-monitor awareness lets the tray icon load the 20, 24 or 32 px frame at 125, 150, 200 %.
+    // It has to come before any window or icon exists, so it is the first statement.
+    // SAFETY: called once at start-up before any window exists.
+    let dpi = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    if run_command(std::env::args().nth(1).as_deref()) {
+        return;
+    }
     let Ok(_instance) = instance::acquire(TRAY_INSTANCE) else {
         return;
     };
+    // Right after the instance check, so `brief.exe --quit` finds a tray that is still starting.
+    let control = control::create();
     logging::init("tray");
-
-    // Per-monitor awareness lets the tray icon load the 20, 24 or 32 px frame at 125, 150, 200 %.
-    // SAFETY: called once at start-up before any window exists.
-    let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    if let Err(error) = dpi {
+        tracing::warn!(action = "dpi_awareness_failed", %error);
+    }
+    if let Err(error) = control {
+        tracing::warn!(action = "tray_control_window_failed", %error);
+    }
+    if let Err(error) = migrate_legacy_data() {
+        tracing::warn!(action = "legacy_migration_failed", ?error);
+    }
+    toast::init_identity();
+    // Reconcile the Run entry with the preference, so an edited file converges. Only the installed
+    // copy does it: a build run from a folder must not take over the entry of the installed one.
+    if let Ok(executable) = std::env::current_exe()
+        && autostart::is_installed(&executable, std::env::var("ProgramFiles").ok().as_deref())
+        && let Some(preferences) = TrayPreferences::load()
+        && let Err(error) = autostart::apply(preferences.start_with_windows, &executable)
+    {
+        tracing::warn!(action = "autostart_reconcile_failed", %error);
+    }
 
     // Posting a thread message needs the queue to exist; creating it first avoids a lost first update.
     let mut message = MSG::default();
@@ -77,7 +128,7 @@ fn main() {
     let worker_summary = summary.clone();
     std::thread::Builder::new()
         .name("brief-tray-sync".into())
-        .spawn(move || run_worker(&messages, &worker_summary, main_thread))
+        .spawn(move || worker::run(&messages, &worker_summary, main_thread))
         .expect("spawn tray sync thread");
 
     let mut light_taskbar = taskbar_is_light();
@@ -86,7 +137,7 @@ fn main() {
     let sync = MenuItem::with_id("sync", "Sync now", true, None);
     let last_synced = MenuItem::with_id("last_synced", "Not synced yet", false, None);
     let settings = MenuItem::with_id("settings", "Settings", true, None);
-    let quit = MenuItem::with_id("quit", "Quit", true, None);
+    let quit = MenuItem::with_id("quit", QUIT_LABEL, true, None);
     let menu = Menu::new();
     let built = menu.append_items(&[
         &open,
@@ -115,6 +166,7 @@ fn main() {
         }
     };
 
+    let mut ui_open = false;
     let apply_summary = || {
         let summary = summary.lock().unwrap().clone();
         next.set_text(&summary.next_item);
@@ -122,7 +174,8 @@ fn main() {
         let _ = tray.set_tooltip(Some(&summary.tooltip));
     };
 
-    // SAFETY: standard message loop; `message` is only read after `GetMessageW` filled it.
+    // SAFETY: standard message loop; `message` is only read after `GetMessageW` filled it. A quit
+    // request from the UI process ends it with `WM_QUIT`.
     while unsafe { GetMessageW(&mut message, None, 0, 0) }.0 > 0 {
         // The loop wakes on tray hover, clicks and sync summaries, so a theme change shows up there.
         let light = taskbar_is_light();
@@ -131,6 +184,16 @@ fn main() {
         {
             let _ = tray.set_icon(Some(icon));
             light_taskbar = light;
+        }
+        // Quitting the tray does not close an open window; the menu says so.
+        let ui_now = instance::is_running(UI_INSTANCE);
+        if ui_now != ui_open {
+            quit.set_text(if ui_now {
+                QUIT_LABEL_WINDOW_OPEN
+            } else {
+                QUIT_LABEL
+            });
+            ui_open = ui_now;
         }
         if message.message == WM_APP {
             apply_summary();
@@ -168,6 +231,8 @@ fn main() {
             }
         }
     }
+    tracing::info!(action = "quit_requested_by_ui");
+    let _ = sender.send(Message::Stop);
 }
 
 /// Starts the UI process next to this executable. A UI that already runs focuses itself instead.
@@ -180,55 +245,6 @@ fn launch_ui(argument: Option<&str>) {
     if let Err(error) = command.spawn() {
         tracing::warn!(action = "ui_launch_failed", %error);
     }
-}
-
-/// The UI process syncs while it is open; polling too would double the requests.
-fn should_poll(ui_running: bool, configured: bool) -> bool {
-    configured && !ui_running
-}
-
-fn run_worker(messages: &mpsc::Receiver<Message>, summary: &SharedSummary, main_thread: u32) {
-    let Some(directory) = data_directory() else {
-        return;
-    };
-    let mut store = match Store::open(&directory) {
-        Ok(store) => store,
-        Err(error) => return tracing::error!(action = "tray_cache_unavailable", %error),
-    };
-    let vault = Vault::new(GOOGLE_SERVICE);
-    let mut syncer = google_config().map(|config| Syncer::new(Google::new(config)));
-    let mut last_synced = None;
-
-    scheduler::run(Mode::TrayIdle, messages, || {
-        if should_poll(instance::is_running(UI_INSTANCE), syncer.is_some())
-            && let Some(syncer) = syncer.as_mut()
-        {
-            let token = |account_id: &str| {
-                vault
-                    .load(account_id)
-                    .ok()
-                    .flatten()
-                    .map(|secret| secret.refresh_token)
-            };
-            match syncer.sync_all(&mut store, Utc::now(), token) {
-                Ok(_) => last_synced = Some(Utc::now()),
-                Err(error) => tracing::warn!(action = "tray_sync_failed", %error),
-            }
-        }
-
-        // Also runs while the UI is open, because the UI's sync changed the cache.
-        let now = Utc::now();
-        match store.events_between(now, now + LOOKAHEAD) {
-            Ok(events) => {
-                // The zone recorded by whichever process synced last, so the tray and the window agree.
-                let zone = store.zone().ok().flatten().unwrap_or(Tz::UTC);
-                *summary.lock().unwrap() = summarize(&events, now, last_synced, &zone);
-                // SAFETY: posts a plain thread message; a closed queue only makes it fail.
-                let _ = unsafe { PostThreadMessageW(main_thread, WM_APP, WPARAM(0), LPARAM(0)) };
-            }
-            Err(error) => tracing::warn!(action = "tray_cache_read_failed", %error),
-        }
-    });
 }
 
 /// The glyph that stays legible on the current taskbar, at the size the shell shows (Windows picks the nearest frame).
@@ -269,13 +285,13 @@ fn taskbar_is_light() -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{TRAY_ICON_DARK_TASKBAR, TRAY_ICON_LIGHT_TASKBAR, should_poll, tray_icon_id};
+    use super::{TRAY_ICON_DARK_TASKBAR, TRAY_ICON_LIGHT_TASKBAR, run_command, tray_icon_id};
 
     #[test]
-    fn polling_waits_for_the_ui_to_close_and_for_a_configured_client() {
-        assert!(should_poll(false, true));
-        assert!(!should_poll(true, true));
-        assert!(!should_poll(false, false));
+    fn only_the_known_commands_end_the_process_early() {
+        assert!(!run_command(None));
+        assert!(!run_command(Some("--agenda")));
+        assert!(!run_command(Some("--autostart=maybe")));
     }
 
     #[test]

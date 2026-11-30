@@ -43,7 +43,7 @@ where
     Summary {
         tooltip: next
             .as_ref()
-            .map_or_else(|| "Calendar".into(), |next| format!("Calendar\n{next}")),
+            .map_or_else(|| "Brief".into(), |next| format!("Brief\n{next}")),
         next_item: next.unwrap_or_else(|| "No upcoming events".into()),
         last_synced_item: last_synced.map_or_else(
             || "Not synced yet".into(),
@@ -150,7 +150,7 @@ mod tests {
             summarize(&today, now, last, &zone()),
             Summary {
                 next_item: "Next: Standup · 12:00".into(),
-                tooltip: "Calendar\nNext: Standup · 12:00".into(),
+                tooltip: "Brief\nNext: Standup · 12:00".into(),
                 last_synced_item: "Last synced 09:55".into(),
             }
         );
@@ -169,7 +169,7 @@ mod tests {
         let now = at(10, 3, 0);
         let empty = summarize(&[], now, None, &zone());
         assert_eq!(empty.next_item, "No upcoming events");
-        assert_eq!(empty.tooltip, "Calendar");
+        assert_eq!(empty.tooltip, "Brief");
         assert_eq!(empty.last_synced_item, "Not synced yet");
 
         let long = "x".repeat(100);

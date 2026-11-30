@@ -12,6 +12,17 @@ fn scope(name: &str) -> String {
     format!("{SCOPE_BASE}{name}")
 }
 
+/// The one Gmail scope Brief asks for: read, label, archive and send; no permanent deletion. It is
+/// a restricted scope, so Google verification applies before public release.
+pub const GMAIL_MODIFY_SCOPE: &str = "https://www.googleapis.com/auth/gmail.modify";
+
+/// Whether a granted-scope string lets Brief use Gmail (`gmail.modify` or the full mail scope).
+pub fn gmail_granted(granted: &str) -> bool {
+    granted
+        .split_whitespace()
+        .any(|entry| entry == GMAIL_MODIFY_SCOPE || entry == "https://mail.google.com/")
+}
+
 pub(crate) fn sign_in_scope() -> String {
     format!(
         "openid email profile {} {}",
@@ -155,7 +166,7 @@ impl Google {
             .refresh_token
             .clone()
             .ok_or(Error::MissingRefreshToken)?;
-        let access_token = tokens.access_token(&sign_in_scope());
+        let access_token = tokens.access_token(&sign_in.scope);
         let user: UserInfo = parse(
             self.agent
                 .get(&self.endpoints.userinfo)

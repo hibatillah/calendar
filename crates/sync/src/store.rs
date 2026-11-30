@@ -12,10 +12,14 @@ use chrono::{DateTime, Utc};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use std::{path::Path, time::Duration};
 
+mod cipher;
 mod journal;
+mod mail;
 mod zone;
 
+pub use cipher::{ENCRYPTED_BUILD, Encryption, import_legacy_cache};
 pub use journal::{Operation, OperationKind, OperationState};
+pub use mail::{CachedMail, MailCursor, SendRecord, SendState};
 
 const SCHEMA: &str = "
 PRAGMA user_version = 1;
@@ -71,6 +75,57 @@ CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS mail_state (
+    account_id TEXT PRIMARY KEY REFERENCES accounts(account_id) ON DELETE CASCADE,
+    history_id TEXT,
+    synced_at INTEGER
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS mail_labels (
+    account_id TEXT NOT NULL REFERENCES accounts(account_id) ON DELETE CASCADE,
+    label_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    is_system INTEGER NOT NULL,
+    PRIMARY KEY (account_id, label_id)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS mail_messages (
+    account_id TEXT NOT NULL REFERENCES accounts(account_id) ON DELETE CASCADE,
+    message_id TEXT NOT NULL,
+    thread_id TEXT NOT NULL,
+    from_name TEXT NOT NULL,
+    from_address TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    snippet TEXT NOT NULL,
+    received_at INTEGER NOT NULL,
+    unread INTEGER NOT NULL,
+    starred INTEGER NOT NULL,
+    has_attachments INTEGER NOT NULL,
+    folder TEXT NOT NULL,
+    labels TEXT NOT NULL,
+    to_line TEXT NOT NULL,
+    cc_line TEXT NOT NULL,
+    rfc_message_id TEXT NOT NULL,
+    references_header TEXT NOT NULL,
+    PRIMARY KEY (account_id, message_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS mail_messages_received ON mail_messages (received_at);
+CREATE TABLE IF NOT EXISTS mail_bodies (
+    account_id TEXT NOT NULL,
+    message_id TEXT NOT NULL,
+    blocks TEXT NOT NULL,
+    attachments TEXT NOT NULL,
+    PRIMARY KEY (account_id, message_id),
+    FOREIGN KEY (account_id, message_id) REFERENCES mail_messages(account_id, message_id) ON DELETE CASCADE
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS mail_sends (
+    operation_id TEXT PRIMARY KEY,
+    account_id TEXT NOT NULL REFERENCES accounts(account_id) ON DELETE CASCADE,
+    rfc_message_id TEXT NOT NULL,
+    thread_id TEXT NOT NULL,
+    state TEXT NOT NULL,
+    message_id TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+    issued INTEGER NOT NULL DEFAULT 0
+) WITHOUT ROWID;
 ";
 
 const EVENT_COLUMNS: &str = "account_id, calendar_id, event_id, title, start_at, end_at, timezone, all_day, description, location, color, revision, read_only, etag, recurring_event_id, operation_id";
@@ -91,6 +146,7 @@ pub struct CachedEvent {
 
 pub struct Store {
     connection: Connection,
+    encryption: Encryption,
 }
 
 fn seconds(row: &Row, index: usize) -> rusqlite::Result<DateTime<Utc>> {
@@ -100,21 +156,35 @@ fn seconds(row: &Row, index: usize) -> rusqlite::Result<DateTime<Utc>> {
 }
 
 impl Store {
-    /// Opens `calendar.db` in `directory`, creating the directory and schema when missing.
+    /// Opens `calendar.db` in `directory`, creating the directory and schema when missing. A build
+    /// with the `sqlcipher` feature encrypts the file (and upgrades a plaintext one); any build
+    /// rebuilds a file it cannot read, because the cache can be fetched again.
     pub fn open(directory: &Path) -> Result<Self, Error> {
-        // A failure here surfaces as a `CantOpen` error from the open below.
-        let _ = std::fs::create_dir_all(directory);
+        let (connection, encryption) = cipher::open(directory)?;
 
-        Self::configure(Connection::open(directory.join("calendar.db"))?)
+        Self::configure(connection, encryption)
+    }
+
+    /// Breaks the send journal, to test what happens when the store fails after a request was made.
+    #[cfg(test)]
+    pub(crate) fn break_send_journal(&self) {
+        self.connection
+            .execute_batch("DROP TABLE mail_sends")
+            .unwrap();
+    }
+
+    /// How the file on disk is stored; show it on the Privacy page.
+    pub fn encryption(&self) -> Encryption {
+        self.encryption
     }
 
     /// For tests, here and in dependants (`test-support`); never touches the disk.
     #[cfg(any(test, feature = "test-support"))]
     pub fn in_memory() -> Self {
-        Self::configure(Connection::open_in_memory().unwrap()).unwrap()
+        Self::configure(Connection::open_in_memory().unwrap(), Encryption::Plaintext).unwrap()
     }
 
-    fn configure(connection: Connection) -> Result<Self, Error> {
+    fn configure(connection: Connection, encryption: Encryption) -> Result<Self, Error> {
         // Wait for the other process instead of failing; set before the first write.
         connection.busy_timeout(Duration::from_secs(5))?;
         connection.pragma_update(None, "journal_mode", "WAL")?;
@@ -124,7 +194,10 @@ impl Store {
         connection.pragma_update(None, "cache_size", -512)?;
         connection.execute_batch(SCHEMA)?;
 
-        Ok(Self { connection })
+        Ok(Self {
+            connection,
+            encryption,
+        })
     }
 
     pub fn upsert_account(&self, account: &Account) -> Result<(), Error> {

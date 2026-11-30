@@ -3,6 +3,7 @@
 //! Blocking by design: the caller owns one background thread that runs the [`scheduler`] loop.
 //! No GUI and no async runtime. Tokens never reach SQLite or logs.
 
+mod migrate;
 pub mod scheduler;
 mod store;
 mod sync;
@@ -10,9 +11,15 @@ mod zone;
 
 use std::fmt;
 
-pub use store::{CachedEvent, Operation, OperationKind, OperationState, Store, SyncState};
+pub use brief_platform::migrate::{MigrateError, Outcome as MigrationOutcome};
+pub use migrate::migrate_legacy_data;
+pub use store::{
+    CachedEvent, CachedMail, ENCRYPTED_BUILD, Encryption, MailCursor, Operation, OperationKind,
+    OperationState, SendRecord, SendState, Store, SyncState,
+};
 pub use sync::{
-    AccountOutcome, Change, PAST as CACHE_PAST, Syncer, WriteError, WriteRequest, Written,
+    AccountOutcome, Change, MAIL_WINDOW, MailOutcome, MailReport, PAST as CACHE_PAST, SendError,
+    SendReceipt, SendRequest, Syncer, WriteError, WriteRequest, Written,
 };
 pub use zone::{align_cache_zone, system_zone};
 
@@ -23,6 +30,11 @@ pub enum Error {
     Storage(rusqlite::Error),
     /// No refresh token is available for the account (never stored, deleted, or the vault failed).
     Vault,
+    /// The key that protects the cache could not be created or stored.
+    Key(brief_platform::key::KeyError),
+    /// The cache file was made by a build that encrypts it, and this build cannot read it. Nothing
+    /// was changed; use the encrypting build, or move the file away in the data folder.
+    CacheEncrypted,
 }
 
 impl fmt::Display for Error {
@@ -33,6 +45,10 @@ impl fmt::Display for Error {
             Self::Vault => {
                 formatter.write_str("Google credentials are unavailable. Reconnect the account.")
             }
+            Self::Key(error) => error.fmt(formatter),
+            Self::CacheEncrypted => formatter.write_str(
+                "The local cache is encrypted by another build of Brief. Use that build, or move calendar.db out of the data folder to start fresh.",
+            ),
         }
     }
 }

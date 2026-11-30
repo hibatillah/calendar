@@ -11,8 +11,10 @@ use chrono::{DateTime, Duration, Utc};
 use chrono_tz::Tz;
 use std::collections::HashMap;
 
+mod mail;
 mod write;
 
+pub use mail::{MAIL_WINDOW, MailOutcome, MailReport, SendError, SendReceipt, SendRequest};
 pub use write::{Change, WriteError, WriteRequest, Written};
 
 /// How far back the full-sync window starts; the cache holds nothing older.
@@ -34,7 +36,9 @@ pub struct AccountOutcome {
 /// Holds the HTTP client and the in-memory access tokens. Own it on the sync thread.
 pub struct Syncer {
     google: Google,
-    access_tokens: HashMap<String, AccessToken>,
+    /// Per account: a fingerprint of the refresh token the access token came from, and the token.
+    /// A changed stored refresh token (reconnect, Gmail grant) never reuses the old access token.
+    access_tokens: HashMap<String, (u64, AccessToken)>,
     /// Read at the start of every sync run; the system zone can change while the process runs.
     zone_source: fn() -> Option<Tz>,
 }
@@ -78,11 +82,8 @@ impl Syncer {
         let mut outcomes = Vec::new();
         for account in accounts {
             let result = self.sync_account(store, now, &account.account_id, &refresh_token);
-            if matches!(
-                result,
-                Err(Error::Google(brief_google::Error::Unauthorized))
-            ) {
-                self.access_tokens.remove(&account.account_id);
+            if let Err(error) = &result {
+                self.forget_token_after(&account.account_id, error);
             }
             tracing::info!(
                 action = "sync_account",
@@ -169,27 +170,54 @@ impl Syncer {
         store.store_full_sync(account_id, &calendar.id, &sync.changes, &state)
     }
 
-    /// The cached token while it is fresh, otherwise a new one from the stored refresh token.
+    /// The cached token while it is fresh and was made from the refresh token that is stored now,
+    /// otherwise a new one. The vault is read on every call (cheap), so a credential replaced by a
+    /// reconnect or a Gmail grant takes effect at once instead of after the old token expires.
     fn access_token(
         &mut self,
         account_id: &str,
         refresh_token: &impl Fn(&str) -> Option<String>,
     ) -> Result<String, Error> {
-        if let Some(token) = self
+        let refresh_token = refresh_token(account_id).ok_or(Error::Vault)?;
+        let fingerprint = fingerprint(&refresh_token);
+        if let Some((_, token)) = self
             .access_tokens
             .get(account_id)
-            .filter(|token| token.is_fresh())
+            .filter(|(cached_for, token)| *cached_for == fingerprint && token.is_fresh())
         {
             return Ok(token.value().to_owned());
         }
 
-        let refresh_token = refresh_token(account_id).ok_or(Error::Vault)?;
         let token = self.google.refresh_access_token(&refresh_token)?;
         let value = token.value().to_owned();
-        self.access_tokens.insert(account_id.to_owned(), token);
+        self.access_tokens
+            .insert(account_id.to_owned(), (fingerprint, token));
 
         Ok(value)
     }
+
+    /// Drops the cached access token when Google said it is not good enough: rejected, or lacking
+    /// a permission (a token cached before the permission was granted must not be reused).
+    fn forget_token_after(&mut self, account_id: &str, error: &Error) {
+        if matches!(
+            error,
+            Error::Google(
+                brief_google::Error::Unauthorized | brief_google::Error::InsufficientPermissions
+            )
+        ) {
+            self.access_tokens.remove(account_id);
+        }
+    }
+}
+
+/// A non-cryptographic fingerprint: enough to tell two refresh tokens apart in memory.
+fn fingerprint(refresh_token: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    refresh_token.hash(&mut hasher);
+
+    hasher.finish()
 }
 
 #[cfg(test)]

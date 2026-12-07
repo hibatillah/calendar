@@ -16,12 +16,22 @@ pub struct Summary {
     pub last_synced_item: String,
 }
 
-/// The first timed event that has not ended yet; `events` must be ordered by start.
-pub fn next_event(events: &[CachedEvent], now: DateTime<Utc>) -> Option<&CalendarEvent> {
+/// The first timed event of today (in `zone`) that has not ended yet; `events` must be ordered by
+/// start. Later days are never named: the tray only speaks about today.
+pub fn next_event<'a, Zone: TimeZone>(
+    events: &'a [CachedEvent],
+    now: DateTime<Utc>,
+    zone: &Zone,
+) -> Option<&'a CalendarEvent> {
+    let today = now.with_timezone(zone).date_naive();
     events
         .iter()
         .map(|cached| &cached.google.event)
-        .find(|event| !event.all_day && event.end > now)
+        .find(|event| {
+            !event.all_day
+                && event.end > now
+                && event.start.with_timezone(zone).date_naive() <= today
+        })
 }
 
 pub fn summarize<Zone: TimeZone>(
@@ -33,7 +43,7 @@ pub fn summarize<Zone: TimeZone>(
 where
     Zone::Offset: std::fmt::Display,
 {
-    let next = next_event(events, now).map(|event| {
+    let next = next_event(events, now, zone).map(|event| {
         format!(
             "Next: {} · {}",
             short_title(&event.title),
@@ -44,7 +54,7 @@ where
         tooltip: next
             .as_ref()
             .map_or_else(|| "Brief".into(), |next| format!("Brief\n{next}")),
-        next_item: next.unwrap_or_else(|| "No upcoming events".into()),
+        next_item: next.unwrap_or_else(|| "No more events today".into()),
         last_synced_item: last_synced.map_or_else(
             || "Not synced yet".into(),
             |finished| {
@@ -74,13 +84,10 @@ fn time_text<Zone: TimeZone>(start: DateTime<Utc>, now: DateTime<Utc>, zone: &Zo
 where
     Zone::Offset: std::fmt::Display,
 {
-    let local_start = start.with_timezone(zone);
     if start <= now {
         "now".into()
-    } else if local_start.date_naive() == now.with_timezone(zone).date_naive() {
-        local_start.format("%H:%M").to_string()
     } else {
-        local_start.format("%a %d %H:%M").to_string()
+        start.with_timezone(zone).format("%H:%M").to_string()
     }
 }
 
@@ -119,6 +126,8 @@ mod tests {
                 etag: String::new(),
                 recurring_event_id: None,
                 operation_id: None,
+                color_id: None,
+                reminders: None,
             },
         }
     }
@@ -133,12 +142,12 @@ mod tests {
             cached("later", at(10, 5, 0), at(10, 6, 0), false),
         ];
 
-        assert_eq!(next_event(&events, now).unwrap().title, "running");
-        assert_eq!(next_event(&events[..2], now), None);
+        assert_eq!(next_event(&events, now, &zone()).unwrap().title, "running");
+        assert_eq!(next_event(&events[..2], now, &zone()), None);
     }
 
     #[test]
-    fn labels_show_time_today_weekday_later_and_now_when_started() {
+    fn labels_show_time_today_and_now_when_started_and_never_a_later_day() {
         let now = at(10, 3, 0); // 10:00 local
         let hour = chrono::Duration::hours;
         let today = [cached("Standup", now + hour(2), now + hour(3), false)];
@@ -156,7 +165,7 @@ mod tests {
         );
         assert_eq!(
             summarize(&later, now, None, &zone()).next_item,
-            "Next: Review · Thu 12 10:00"
+            "No more events today"
         );
         assert_eq!(
             summarize(&running, now, None, &zone()).next_item,
@@ -168,7 +177,7 @@ mod tests {
     fn empty_cache_and_long_titles_stay_readable() {
         let now = at(10, 3, 0);
         let empty = summarize(&[], now, None, &zone());
-        assert_eq!(empty.next_item, "No upcoming events");
+        assert_eq!(empty.next_item, "No more events today");
         assert_eq!(empty.tooltip, "Brief");
         assert_eq!(empty.last_synced_item, "Not synced yet");
 

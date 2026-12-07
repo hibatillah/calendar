@@ -29,20 +29,22 @@ use preferences::TrayPreferences;
 use std::sync::{Arc, Mutex, mpsc};
 use summary::Summary;
 use tray_icon::{
-    Icon, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent,
+    Icon, TrayIconBuilder, TrayIconEvent,
     menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
 };
 use windows::{
     Win32::{
+        Foundation::{HWND, LPARAM, LRESULT, WPARAM},
         System::{
             Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW},
             Threading::GetCurrentThreadId,
         },
         UI::{
             HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext},
+            Shell::{DefSubclassProc, SetWindowSubclass},
             WindowsAndMessaging::{
-                DispatchMessageW, GetMessageW, GetSystemMetrics, MSG, PM_NOREMOVE, PeekMessageW,
-                SM_CXSMICON, TranslateMessage, WM_APP,
+                AllowSetForegroundWindow, DispatchMessageW, GetMessageW, GetSystemMetrics, MSG,
+                PM_NOREMOVE, PeekMessageW, SM_CXSMICON, TranslateMessage, WM_APP, WM_LBUTTONUP,
             },
         },
     },
@@ -50,7 +52,7 @@ use windows::{
 };
 
 const UI_EXECUTABLE: &str = "brief-ui.exe";
-const QUIT_LABEL: &str = "Quit";
+const QUIT_LABEL: &str = "Quit Brief";
 const QUIT_LABEL_WINDOW_OPEN: &str = "Quit tray (window stays open)";
 /// Icon resource ids embedded by `build.rs`: the glyph for a dark and for a light taskbar.
 const TRAY_ICON_DARK_TASKBAR: u16 = 2;
@@ -132,8 +134,10 @@ fn main() {
         .expect("spawn tray sync thread");
 
     let mut light_taskbar = taskbar_is_light();
-    let open = MenuItem::with_id("open", "Open Calendar", true, None);
-    let next = MenuItem::with_id("next", "No upcoming events", false, None);
+    let open = MenuItem::with_id("open", "Open Brief", true, None);
+    let next = MenuItem::with_id("next", "No more events today", false, None);
+    let new_event = MenuItem::with_id("new_event", "New event", true, None);
+    let new_message = MenuItem::with_id("new_message", "New message", true, None);
     let sync = MenuItem::with_id("sync", "Sync now", true, None);
     let last_synced = MenuItem::with_id("last_synced", "Not synced yet", false, None);
     let settings = MenuItem::with_id("settings", "Settings", true, None);
@@ -141,6 +145,8 @@ fn main() {
     let menu = Menu::new();
     let built = menu.append_items(&[
         &open,
+        &new_event,
+        &new_message,
         &PredefinedMenuItem::separator(),
         &next,
         &PredefinedMenuItem::separator(),
@@ -167,6 +173,19 @@ fn main() {
     };
 
     let mut ui_open = false;
+    // SAFETY: `tray_click` matches the subclass signature and the window belongs to this thread.
+    let subclassed = unsafe {
+        SetWindowSubclass(
+            HWND(tray.window_handle() as _),
+            Some(tray_click),
+            TRAY_CLICK_SUBCLASS,
+            0,
+        )
+    };
+    if !subclassed.as_bool() {
+        tracing::warn!(action = "tray_click_hook_failed");
+    }
+
     let apply_summary = || {
         let summary = summary.lock().unwrap().clone();
         next.set_text(&summary.next_item);
@@ -205,19 +224,13 @@ fn main() {
             }
         }
 
-        while let Ok(event) = TrayIconEvent::receiver().try_recv() {
-            if let TrayIconEvent::Click {
-                button: MouseButton::Left,
-                button_state: MouseButtonState::Up,
-                ..
-            } = event
-            {
-                launch_ui(Some("--agenda"));
-            }
-        }
+        // The left click is handled by `tray_click` below; the events only need draining.
+        while TrayIconEvent::receiver().try_recv().is_ok() {}
         while let Ok(event) = MenuEvent::receiver().try_recv() {
             match event.id.0.as_str() {
                 "open" => launch_ui(None),
+                "new_event" => launch_ui(Some("--new-event")),
+                "new_message" => launch_ui(Some("--new-message")),
                 "settings" => launch_ui(Some("--settings")),
                 "sync" => {
                     let _ = sender.send(Message::SyncNow);
@@ -235,15 +248,45 @@ fn main() {
     let _ = sender.send(Message::Stop);
 }
 
+/// `tray-icon`'s callback message for mouse events on the icon (its private `WM_USER_TRAYICON`;
+/// the crate is pinned to the version this was checked against).
+const WM_USER_TRAYICON: u32 = 6002;
+const TRAY_CLICK_SUBCLASS: usize = 1;
+
+/// Sees every message of the tray's hidden window before `tray-icon` does. `tray-icon` drops all
+/// mouse events of an icon whose position Windows cannot report, which is the case while the icon
+/// sits in the hidden overflow area, so a left click there did nothing. Handling the left button
+/// here opens the flyout in every case; the right-click menu is still `tray-icon`'s.
+unsafe extern "system" fn tray_click(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _subclass: usize,
+    _data: usize,
+) -> LRESULT {
+    if message == WM_USER_TRAYICON && lparam.0 as u32 == WM_LBUTTONUP {
+        launch_ui(Some("--agenda"));
+    }
+
+    // SAFETY: passes the message on unchanged to the next handler of this window.
+    unsafe { DefSubclassProc(window, message, wparam, lparam) }
+}
+
 /// Starts the UI process next to this executable. A UI that already runs focuses itself instead.
 fn launch_ui(argument: Option<&str>) {
     let Ok(path) = std::env::current_exe() else {
         return;
     };
+    // The user just clicked this process (icon, menu or toast), so the window it starts may take the
+    // foreground; the flyout needs focus to close itself when the user clicks elsewhere.
+    // SAFETY: plain Win32 call; ASFW_ANY is `u32::MAX`.
+    let _ = unsafe { AllowSetForegroundWindow(u32::MAX) };
     let mut command = std::process::Command::new(path.with_file_name(UI_EXECUTABLE));
     command.args(argument);
-    if let Err(error) = command.spawn() {
-        tracing::warn!(action = "ui_launch_failed", %error);
+    match command.spawn() {
+        Ok(_) => tracing::info!(action = "ui_launch", argument = argument.unwrap_or("")),
+        Err(error) => tracing::warn!(action = "ui_launch_failed", %error),
     }
 }
 

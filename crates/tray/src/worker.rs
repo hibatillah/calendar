@@ -10,7 +10,7 @@
 use crate::{
     SharedSummary, launch_ui,
     preferences::TrayPreferences,
-    reminders::{ShownReminders, due_reminders, next_reminder_at},
+    reminders::{ShownReminders, due_reminders, next_reminder_at, remindable_events},
     summary::{Summary, summarize},
     toast::{self, NewMessage},
 };
@@ -34,12 +34,21 @@ use windows::Win32::{
 
 /// How far ahead the "Next" item and the reminders look into the cache.
 const LOOKAHEAD: Duration = Duration::days(14);
+/// The longest reminder lead (28 days), so an event that starts beyond `LOOKAHEAD` but whose
+/// reminder is due now is still queried.
+const MAX_LEAD: Duration = Duration::minutes(brief_model::MAX_REMINDER_MINUTES as i64);
 /// Poll interval while only the tray runs.
 const IDLE_POLL: StdDuration = StdDuration::from_secs(300);
 /// A trigger this soon after a finished sync is skipped.
 const MIN_GAP: StdDuration = StdDuration::from_secs(5);
 /// A reminder wake never sleeps less than this, so a clock quirk cannot spin the thread.
 const SHORTEST_SLEEP: StdDuration = StdDuration::from_secs(1);
+
+/// The time of the last sync in which an account succeeded, recorded by whichever process synced.
+/// A run in which every account failed leaves it as it was.
+fn last_successful_sync(store: &Store) -> Option<DateTime<Utc>> {
+    store.last_successful_sync().ok().flatten()
+}
 
 /// The UI process syncs while it is open; polling too would double the requests.
 pub fn should_poll(ui_running: bool, configured: bool) -> bool {
@@ -80,36 +89,45 @@ pub fn run(messages: &mpsc::Receiver<Message>, summary: &SharedSummary, main_thr
     let mut syncer = google_config().map(|config| Syncer::new(Google::new(config)));
     let shown_path = directory.join("reminders-shown.json");
     let mut shown = ShownReminders::load(&shown_path);
-    let mut last_synced: Option<DateTime<Utc>> = None;
     let mut last_poll: Option<Instant> = None;
     let mut due = true;
     let mut preferences = TrayPreferences::default();
+    let mut calendar_preferences = brief_model::CalendarPreferences::default();
 
     loop {
         // A file that cannot be read right now (the UI is replacing it) keeps the last values.
         preferences = TrayPreferences::load().unwrap_or(preferences);
+        calendar_preferences =
+            brief_platform::calendar_preferences::load().unwrap_or(calendar_preferences);
         if due {
             if should_poll(instance::is_running(UI_INSTANCE), syncer.is_some())
                 && let Some(syncer) = syncer.as_mut()
             {
-                poll(syncer, &mut store, &vault, &preferences, &mut last_synced);
+                poll(syncer, &mut store, &vault, &preferences);
             }
             last_poll = Some(Instant::now());
         }
 
         // Also runs while the UI is open, because the UI's sync changed the cache.
         let now = Utc::now();
-        let next_reminder = match store.events_between(now, now + LOOKAHEAD) {
+        let next_reminder = match store.events_between(now, now + LOOKAHEAD + MAX_LEAD) {
             Ok(events) => {
                 // The zone recorded by whichever process synced last, so the tray and the window agree.
                 let zone = store.zone().ok().flatten().unwrap_or(Tz::UTC);
-                *summary.lock().unwrap() = summarize(&events, now, last_synced, &zone);
+                *summary.lock().unwrap() =
+                    summarize(&events, now, last_successful_sync(&store), &zone);
                 // SAFETY: posts a plain thread message; a closed queue only makes it fail.
                 let _ = unsafe { PostThreadMessageW(main_thread, WM_APP, WPARAM(0), LPARAM(0)) };
 
                 let mut changed = shown.prune(now);
+                // No connected account left: nothing of the old reminders is worth keeping.
+                if store.accounts().is_ok_and(|accounts| accounts.is_empty()) {
+                    changed |= shown.clear();
+                }
+                let reminder_events = remindable_events(&events, &calendar_preferences);
+                let defaults = store.default_reminders().unwrap_or_default();
                 if preferences.reminders {
-                    for reminder in due_reminders(&events, now, &shown) {
+                    for reminder in due_reminders(&reminder_events, &defaults, now, &shown) {
                         // Only a toast Windows accepted counts as shown; a refused one is tried
                         // again at the next wake while the reminder is still due.
                         if toast::show(&toast::reminder_toast(&reminder, &zone), launch_ui) {
@@ -125,7 +143,7 @@ pub fn run(messages: &mpsc::Receiver<Message>, summary: &SharedSummary, main_thr
 
                 preferences
                     .reminders
-                    .then(|| next_reminder_at(&events, now, &shown))
+                    .then(|| next_reminder_at(&reminder_events, &defaults, now, &shown))
                     .flatten()
             }
             Err(error) => {
@@ -159,13 +177,7 @@ fn stopped(summary: &SharedSummary, main_thread: u32, reason: &str) {
 }
 
 /// Calendar, then Gmail, then the toasts for new Inbox mail.
-fn poll(
-    syncer: &mut Syncer,
-    store: &mut Store,
-    vault: &Vault,
-    preferences: &TrayPreferences,
-    last_synced: &mut Option<DateTime<Utc>>,
-) {
+fn poll(syncer: &mut Syncer, store: &mut Store, vault: &Vault, preferences: &TrayPreferences) {
     let token = |account_id: &str| {
         vault
             .load(account_id)
@@ -173,9 +185,8 @@ fn poll(
             .flatten()
             .map(|secret| secret.refresh_token)
     };
-    match syncer.sync_all(store, Utc::now(), token) {
-        Ok(_) => *last_synced = Some(Utc::now()),
-        Err(error) => tracing::warn!(action = "tray_sync_failed", %error),
+    if let Err(error) = syncer.sync_all(store, Utc::now(), token) {
+        tracing::warn!(action = "tray_sync_failed", %error);
     }
 
     let granted = |account_id: &str| {
@@ -230,6 +241,25 @@ fn poll(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_run_without_a_successful_account_does_not_move_the_last_synced_time() {
+        let store = Store::in_memory();
+        assert_eq!(last_successful_sync(&store), None);
+
+        let finished = Utc::now();
+        store.record_successful_sync(finished).unwrap();
+        // A later run where every account failed records nothing, so the time stays.
+        assert_eq!(
+            last_successful_sync(&store).map(|time| time.timestamp()),
+            Some(finished.timestamp())
+        );
+    }
+
+    #[test]
+    fn the_query_reaches_the_longest_reminder_lead() {
+        assert!(LOOKAHEAD + MAX_LEAD >= Duration::days(42));
+    }
 
     #[test]
     fn polling_waits_for_the_ui_to_close_and_for_a_configured_client() {

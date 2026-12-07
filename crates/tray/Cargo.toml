@@ -11,6 +11,7 @@ path = "src/main.rs"
 [dependencies]
 brief-calendar.workspace = true
 brief-google.workspace = true
+brief-model.workspace = true
 brief-platform.workspace = true
 brief-sync.workspace = true
 chrono.workspace = true
@@ -18,7 +19,7 @@ chrono-tz.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
-tray-icon = { version = "0.21", default-features = false }
+tray-icon = { version = "=0.21.3", default-features = false }
 windows = { version = "0.61", features = [
   "Data_Xml_Dom",
   "Foundation",
@@ -36,3 +37,6 @@ windows = { version = "0.61", features = [
 
 [target.'cfg(windows)'.build-dependencies]
 embed-resource = "3"
+
+[dev-dependencies]
+brief-sync = { workspace = true, features = ["test-support"] }

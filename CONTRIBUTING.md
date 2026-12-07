@@ -8,11 +8,11 @@ Brief is a Windows-only desktop app (Calendar and Mail) that talks to Google dir
 
 ## Where changes belong
 
-- `crates/model`: shared account, module and colour types. No GUI, HTTP or storage.
+- `crates/model`: shared account, module and colour types, the Google event colour palette and the calendar preference rules (extra zones, default calendar, reminders). No GUI, HTTP or storage.
 - `crates/calendar`: domain types, validation and time rules, plus `layout` (pure event placement and overlapping columns). No GUI, HTTP or database dependency.
 - `crates/mail`: mail domain: message summaries, folders, the reader render model (blocks and spans, never raw HTML), list/search rules, the HTML/plain-text body reader, header decoding and the RFC 5322 message builder. No GUI, HTTP or storage.
-- `crates/platform`: data folder, settings file, local logger, instance mutexes, the credential vault (Windows Credential Manager, in-memory stand-in elsewhere), the DPAPI cache key and the rules of the one-time data migration. Keep Windows code behind target gates.
-- `crates/ui/src/app.rs`: the root `Shell` (module switch, Settings dialog, first run); `crates/ui/src/app/`: one file per part (chrome, sidebar, settings, accounts, first_run, mailbox, compose, calendar views, editor, gestures, writes). `crates/ui/src/mail/`: mail view state and the `MailSource` trait. `theme.rs`: Monochrome palette; `widgets.rs`: shared elements; `demo.rs`: sample data for `--demo`.
+- `crates/platform`: data folder, settings file, `calendar-preferences.json` (read by the tray, written by the window's service), local logger, instance mutexes, the credential vault (Windows Credential Manager, in-memory stand-in elsewhere), the DPAPI cache key and the rules of the one-time data migration. Keep Windows code behind target gates.
+- `crates/ui/src/app.rs`: the root `Shell` (module switch, Settings dialog, first-launch setup); `crates/ui/src/app/`: one file per part (chrome, sidebar, settings, accounts, setup, mailbox, compose, calendar views, zones, colours, delete confirmation, editor, gestures, writes). `crates/ui/src/mail/`: mail view state and the `MailSource` trait. `theme.rs`: Monochrome palette; `widgets.rs`: shared elements; `demo.rs`: sample data for `--demo`.
 - `crates/tray`: the always-running `brief.exe` (tray icon, menu, idle Calendar and Gmail sync, reminder and new-mail toasts, the Start with Windows entry, quit on request). No GPUI. It starts the UI process, reads the cache and the few preference fields it needs.
 - `crates/ui/src/platform.rs`: window placement and focusing an existing window. Keep Windows imports behind target gates.
 - `crates/ui/src/service.rs` and `service/`: bridge between the UI and background work (commands, sync thread, sign-in and disconnect threads, snapshots). Network, database and credential-vault work never runs on the UI thread. Tests use an in-memory cache, a fake HTTP server and a test-owned Credential Manager service.
@@ -25,6 +25,8 @@ Brief is a Windows-only desktop app (Calendar and Mail) that talks to Google dir
 Use ordinary Rust tests for calendar mathematics and `#[gpui::test]` with `TestAppContext` for GUI state transitions. Tests must use isolated memory databases or test-owned files, never the running app's database. Provider tests use fake HTTP endpoints, not Google.
 
 Add cases for behavior that can lose or misplace time: overlap clusters, midnight, leap dates, DST gaps/repeated hours, stale writes and repeated operation IDs. Test requested behavior rather than implementation details.
+
+The tray flyout needs these manual checks at 100 %, 125 % and 150 % display scaling, with the icon in the overflow area and pinned to the taskbar, and a taskbar on each edge: a left click shows the flyout next to the icon with the sample or real events and unread mail, a click elsewhere closes it, a right click shows the menu, and neither ends the tray. Only 125 % with the icon in the overflow area and pinned was checked.
 
 Toasts, Start with Windows and close-to-tray need these manual checks on Windows (none done yet): an event 10 minutes away toasts once, not again after quitting and restarting `brief.exe`; with the window closed a new Inbox mail toasts with sender and subject, and a click opens that message; the toast shows the Brief name and icon both from the installed shortcut and from a build run out of a folder; the Run value appears and disappears with the preference and starts only the tray at sign-in; closing the window with *Keep running in the tray* on leaves the tray icon, and off removes it; the tray's agenda popup closing never removes the tray.
 
@@ -103,7 +105,7 @@ bash scripts/cargo.sh test --workspace --features brief-ui/ui-tests
 bash scripts/cargo.sh clippy --workspace --all-targets --features brief-ui/ui-tests '--' '-D' warnings
 ```
 
-Encrypting the cache needs the `sqlcipher` feature of `brief-sync`, which compiles OpenSSL from source and therefore needs Strawberry Perl on `PATH` (Git for Windows' MSYS Perl is not enough: `Can't locate Locale/Maketext/Simple.pm`). To run the encrypted-cache tests and build with it: `bash scripts/cargo.sh test -p brief-sync --features sqlcipher`, and for the apps `--features brief-sync/sqlcipher` on the package. The default build keeps plain SQLite and reports it (`Store::encryption()`).
+The cache is encrypted: the workspace enables the `sqlcipher` feature of `brief-sync`, which compiles OpenSSL from source and therefore needs Strawberry Perl on `PATH` (Git for Windows' MSYS Perl is not enough: `Can't locate Locale/Maketext/Simple.pm`). `scripts/shell-common.sh` puts `C:\Strawberry\perlin` on `PATH` when it exists; `windows-latest` runners already have it. Install it with `winget install StrawberryPerl.StrawberryPerl`. The encrypted-cache tests: `bash scripts/cargo.sh test -p brief-sync`.
 
 GPUI tests run against a test window, without operating your desktop. Native appearance, tray placement and pointer hit targets still need runtime inspection. Run `bash scripts/test-dev-desktop.sh` for watcher checks. Validate shell syntax with `bash -n scripts/<name>.sh`.
 

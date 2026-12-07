@@ -22,7 +22,7 @@ Bring your Google calendars together, plan your week, and keep upcoming events c
 
 Calendar is in active development and Windows is the only supported platform. It installs two small programs: `brief.exe` (tray icon and background sync, always running) and `brief-ui.exe` (the window, which exits when closed). Sync and event editing are tested against fake servers only and have not yet been verified with a real Google account; see [architecture](docs/architecture.md).
 
-Sign-in needs a Google OAuth client of your own: create a Desktop app client and paste its ID and secret in Settings > Google access ([setup](docs/google.md)). Nothing is compiled in. To look at every screen without a Google account, run `brief-ui --demo` (or `--demo=reconnect`, `--demo=mail-access`, `--first-run`, `--mail`, `--settings=google`). Releases are unsigned. See [Contributing](CONTRIBUTING.md) for build, test and packaging instructions.
+Sign-in needs a Google OAuth client of your own: create a Desktop app client and paste its ID and secret in Settings > Google access ([setup](docs/google.md)). Nothing is compiled in. To look at every screen without a Google account, run `brief-ui --demo` (or `--demo=reconnect`, `--demo=mail-access`, `--setup=client`, `--mail`, `--settings=google`). Releases are unsigned. See [Contributing](CONTRIBUTING.md) for build, test and packaging instructions.
 
 ## License
 

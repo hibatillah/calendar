@@ -1,1 +1,7 @@
 - [Tooling gotchas](feedback_tooling_gotchas.md) — heredoc/hook failures, shared target dir, windows crate feature gates
+- [UI testing notes](project_ui_testing_notes.md) — test window is 1920x1080 and clamps scroll; screenshot capture was denied
+- [GPUI deferred in tests](feedback_gpui_deferred_in_tests.md) — avoid deferred(); use last-child absolute layers
+- [Settings dialog and polish](project_settings_dialog_and_calendar_polish.md) — Settings is a dialog; where pieces live; what is undone
+- [Pass 4 review fixes](pass4_review_findings.md) — layering, resize-in-tests, selector tricks, tray key hashing
+- [Pass 6 Notion panel/form](project_pass6_notion_panel_form.md) — events panel, anchored form drag, occlude vs mouse events, capture denied
+- [Pass 5 rail removed](project_pass5_rail_removed_mail_frozen.md) — no rail, Mail frozen, 268 px sidebar, flyout Calendar only

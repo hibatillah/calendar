@@ -1,2 +1,4 @@
 - [Tooling gotchas](feedback_tooling_gotchas.md) — cargo.sh cds to repo root, CRLF-safe edits, heredoc limits, full disk, reuse a target dir
-- [SQLCipher blocker](project_sqlcipher_blocker.md) — encrypted cache is feature-gated; Windows Perl missing, so its tests have never run
+- [UI struct literals](feedback_ui_struct_literals.md) — types the UI builds by literal: add data to Snapshot::extras, not to views, Calendar, Permissions or Change; tray edits are scoped
+- [Upcoming events list](project_upcoming_events.md) — on-demand 5-year read of one calendar, own tables, dirty-on-write, test pitfalls
+- [SQLCipher](project_sqlcipher_blocker.md) — builds on this host now (2026-12-07); workspace test run covers the encrypted path

@@ -21,3 +21,6 @@ Editing and tools (learned 2026-11-29):
 - The permission classifier refused extracting and running a downloaded Strawberry Perl; do not try to install build tools on the host, report the blocker.
 - Compile-check a feature that cannot be built here (`brief-sync/sqlcipher`): `cargo rustc -p brief-sync --lib --profile test -- --cfg 'feature="sqlcipher"'` (the flag reaches only that crate; it type-checks the cfg code, it does not run it).
 - The google/sync fake servers do not percent-decode paths: use alphanumeric ids in fakes (`-` becomes `%2D` through `segment`).
+- `brief-platform` `vault::tests::round_trips_per_account_and_deletes_under_a_test_owned_service` failed once in a workspace run (Credential Manager timing, as the service tests' `VAULT_TESTS` lock notes) and passed on every rerun; rerun it alone before blaming a change (2026-12-07).
+- Opening a rollback-journal SQLite file from several threads at once can return `database is locked` at the `journal_mode=WAL` switch (not covered by busy_timeout); tests that race `Store::configure` must create the file in WAL mode first.
+- A `pub(super)` fn in a test module (`service/tests/reminders_and_offline.rs`) is shared with sibling test modules; the new `cache_and_accounts.rs` uses it.

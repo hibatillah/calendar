@@ -1,12 +1,12 @@
 ---
 name: sqlcipher-blocker
-description: SQLCipher cannot be built on the owner's Windows machine (no Windows Perl for vendored OpenSSL); the encrypted cache is feature-gated and unverified until Strawberry Perl is installed
+description: SQLCipher now builds on the owner's machine (workspace tests run it, checked 2026-12-07); the old Perl blocker no longer applies
 metadata:
   type: project
 ---
 
-`brief-sync` has a `sqlcipher` feature (`rusqlite/bundled-sqlcipher-vendored-openssl`), off by default. On this machine only Git's MSYS Perl exists and the build of `openssl-sys` fails in OpenSSL's `Configure` with `Can't locate Locale/Maketext/Simple.pm in @INC` ... `'perl' reported failure with exit code: 2` (checked 2026-11-29). No OpenSSL install, no NASM (not needed: `no-asm`). GitHub's `windows-latest` has Strawberry Perl.
+Checked 2026-12-07: `bash scripts/cargo.sh test --workspace --features brief-ui/ui-tests` compiled bundled SQLCipher/OpenSSL and ran the encrypted-cache tests (log lines `sqlcipher_page_cipher: hmac check failed` come from the tests that open a damaged cache on purpose, not failures). The earlier blocker (only Git's MSYS Perl, `Can't locate Locale/Maketext/Simple.pm`, 2026-11-29) is gone on this host. A standalone `-p brief-sync` run does not unify the feature, so it still tests plaintext; use the workspace run for the encrypted path.
 
-**Why:** the lead asked for encryption but a default-on feature would break `bash scripts/cargo.sh test` for everyone on this host.
+**Why:** the feature is on for the whole workspace through `brief-ui`.
 
-**How to apply:** the encrypted code path (`store/cipher.rs`, tests under `cfg(feature = "sqlcipher")`) is only compile-checked here. Once Strawberry Perl is installed, run `bash scripts/cargo.sh test -p brief-sync --features sqlcipher` first; those tests have never run. Then make it a default feature or add `--features brief-sync/sqlcipher` to CI and the release build. See [[tooling-gotchas]].
+**How to apply:** run the workspace test command, not only `-p brief-sync`, when a change touches the cache. See [[tooling-gotchas]].

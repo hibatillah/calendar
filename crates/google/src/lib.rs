@@ -15,15 +15,18 @@ use chrono_tz::Tz;
 use serde_json::Value;
 use std::{fmt, time::Duration};
 
-pub use api::{EventQuery, EventSync};
+pub use api::{EventQuery, EventSync, EventWindow};
 pub use auth::{
-    AccessToken, Account, Credentials, GMAIL_MODIFY_SCOPE, Permissions, SignedIn, gmail_granted,
+    AccessToken, Account, Credentials, GMAIL_MODIFY_SCOPE, Permissions, SignedIn,
+    calendar_list_editable, gmail_granted,
 };
 pub use gmail::{
     GmailBody, GmailLabel, GmailMessage, HistoryChanges, LabelNames, MailboxProfile, MessageFilter,
     MessageRef, Sent,
 };
-pub use mapping::{Calendar, EventChange, GoogleEvent, created_event_id};
+pub use mapping::{
+    Calendar, CalendarEntry, EventChange, GoogleEvent, created_event_id, local_day_start,
+};
 pub use sign_in::{CancelHandle, SignIn, open_in_browser};
 
 /// OAuth client credentials the user pasted at runtime. A Desktop-app client secret is not
@@ -54,8 +57,13 @@ impl Config {
 /// Everything that can go wrong; messages are safe to show and never contain provider data.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
-    /// Transport failure: a failed fetch, never an empty result.
+    /// No answer from Google: a connection failure, a failed name lookup or a timeout. A failed
+    /// fetch, never an empty result. This (and only this) counts as offline.
     Unreachable,
+    /// The request could not be made or secured: a TLS, certificate, proxy or request-setup problem,
+    /// or a redirect Brief refuses to follow. The network may be fine, so this is not "offline",
+    /// and for a write it is a certain failure: no request reached Google's handlers.
+    RequestFailed,
     InvalidResponse,
     Unauthorized,
     InsufficientPermissions,
@@ -89,6 +97,9 @@ impl fmt::Display for Error {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let message = match self {
             Self::Unreachable => "Google is unreachable. Try again online.".into(),
+            Self::RequestFailed => {
+                "The request to Google could not be made securely. Check the proxy, certificate and security software settings.".into()
+            }
             Self::InvalidResponse => "Google returned an unreadable response.".into(),
             Self::Unauthorized => {
                 "Google rejected the access token. Reconnect your account.".into()
@@ -262,9 +273,23 @@ impl Google {
 
 type HttpResult = Result<ureq::http::Response<ureq::Body>, ureq::Error>;
 
+/// What a failed call says. Only a missing answer is `Unreachable` (offline, and an unknown outcome
+/// for a write); a malformed answer is `InvalidResponse`; everything that stops the request being
+/// made or secured is `RequestFailed`, so a TLS or proxy fault never shows as "offline".
+fn transport_error(error: &ureq::Error) -> Error {
+    match error {
+        ureq::Error::Timeout(_)
+        | ureq::Error::ConnectionFailed
+        | ureq::Error::HostNotFound
+        | ureq::Error::Io(_) => Error::Unreachable,
+        ureq::Error::Protocol(_) => Error::InvalidResponse,
+        _ => Error::RequestFailed,
+    }
+}
+
 /// Turns a transport failure or non-2xx status into an `Error`; 2xx responses are returned unread.
 fn check(result: HttpResult) -> Result<ureq::http::Response<ureq::Body>, Error> {
-    let mut response = result.map_err(|_| Error::Unreachable)?;
+    let mut response = result.map_err(|error| transport_error(&error))?;
     if response.status().is_success() {
         return Ok(response);
     }

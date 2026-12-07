@@ -5,6 +5,7 @@
 //! and its tests run on a Linux development machine and in review sandboxes; they are in-process
 //! stand-ins, not features. No GUI and no network code lives here.
 
+pub mod calendar_preferences;
 pub mod instance;
 pub mod key;
 pub mod logging;

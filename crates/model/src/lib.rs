@@ -2,6 +2,22 @@
 
 use serde::{Deserialize, Serialize};
 
+mod colors;
+mod preferences;
+mod reminders;
+
+pub use colors::{
+    EVENT_COLORS, EventColor, event_color, hex_color, parse_hex_color, readable_foreground,
+};
+pub use preferences::{
+    CalendarPreferences, ExtraZone, MAX_EXTRA_ZONES, MAX_ZONE_LABEL_CHARS, PreferenceError,
+    calendar_key, default_zone_label,
+};
+pub use reminders::{
+    EventReminders, FALLBACK_POPUP_MINUTES, MAX_REMINDER_MINUTES, MAX_REMINDER_OVERRIDES,
+    ReminderMethod, ReminderOverride, popup_lead_minutes,
+};
+
 /// The two modules of the app. The shell shows exactly one at a time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 pub enum Module {

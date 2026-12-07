@@ -210,6 +210,18 @@ impl Google {
         )
     }
 
+    /// Calendar consent again for one existing account (Reconnect). `login_hint` preselects it and
+    /// `complete_sign_in` fails with `AccountMismatch`, storing nothing, when the browser signs in
+    /// anyone else, so a reconnect can never swap which account a stored credential belongs to.
+    pub fn begin_reconnect(&self, account_id: &str, email: &str) -> Result<SignIn, Error> {
+        self.begin(
+            sign_in_scope(),
+            "consent",
+            &[("include_granted_scopes", "true"), ("login_hint", email)],
+            Some(account_id.to_owned()),
+        )
+    }
+
     fn begin(
         &self,
         scope: String,

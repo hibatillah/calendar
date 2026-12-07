@@ -6,6 +6,7 @@ use crate::{
     sign_in::{challenge, query_value},
 };
 use brief_calendar::CalendarEvent;
+use brief_model::{EventReminders, ReminderMethod, ReminderOverride};
 use chrono::{TimeZone, Utc};
 use chrono_tz::Asia::Jakarta;
 use serde_json::{Value, json};

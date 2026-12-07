@@ -154,6 +154,46 @@ fn repeat_sign_in_of_a_known_account_is_flagged() {
 }
 
 #[test]
+fn a_reconnect_names_its_account_and_refuses_another_one() {
+    let fake = token_server();
+    let google = google(&fake);
+
+    let sign_in = google
+        .begin_reconnect("subject-1", "a@example.com")
+        .unwrap();
+    let url = sign_in.authorization_url().to_owned();
+    assert_eq!(authorization(&url, "login_hint"), "a@example.com");
+    assert_eq!(authorization(&url, "scope"), sign_in_scope());
+    let (callback, state) = (
+        authorization(&url, "redirect_uri"),
+        authorization(&url, "state"),
+    );
+    let browser =
+        std::thread::spawn(move || browse(&callback, &format!("state={state}&code=code-3")));
+    let same = google.complete_sign_in(sign_in, &["subject-1".into()]);
+    browser.join().unwrap();
+    assert_eq!(
+        same.ok().unwrap().credentials.account.account_id,
+        "subject-1"
+    );
+
+    // The browser signed in someone else: refused, and the fake's account is not the expected one.
+    let sign_in = google
+        .begin_reconnect("another-subject", "b@example.com")
+        .unwrap();
+    let url = sign_in.authorization_url().to_owned();
+    let (callback, state) = (
+        authorization(&url, "redirect_uri"),
+        authorization(&url, "state"),
+    );
+    let browser =
+        std::thread::spawn(move || browse(&callback, &format!("state={state}&code=code-4")));
+    let other = google.complete_sign_in(sign_in, &["subject-1".into()]);
+    browser.join().unwrap();
+    assert_eq!(other.err(), Some(Error::AccountMismatch));
+}
+
+#[test]
 fn cancel_and_timeout_end_the_wait_without_requests() {
     let fake = token_server();
     let google = google(&fake);

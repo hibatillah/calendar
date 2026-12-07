@@ -3,21 +3,28 @@
 use crate::{
     Error, Google, check,
     mapping::{
-        Calendar, EventChange, GoogleEvent, RawEvent, draft_provider_id, event_body, map_event,
-        provider_id,
+        Calendar, CalendarEntry, EventChange, GoogleEvent, RawCalendarEntry, RawEvent,
+        calendar_color_body, draft_provider_id, event_body, event_color_body, local_day_start,
+        map_event, provider_id,
     },
     parse,
 };
 use brief_calendar::CalendarEvent;
+use brief_model::EventReminders;
 use chrono::{DateTime, SecondsFormat, Utc};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, de::DeserializeOwned};
 
 /// Partial responses keep pages small: attendees, conference data and the like are never downloaded.
 const CALENDAR_FIELDS: &str =
-    "nextPageToken,items(id,summary,primary,accessRole,backgroundColor,timeZone)";
-const EVENT_FIELDS: &str = "nextPageToken,nextSyncToken,items(id,etag,status,summary,description,location,start,end,updated,eventType,recurringEventId,extendedProperties/private)";
+    "nextPageToken,items(id,summary,primary,accessRole,backgroundColor,timeZone,defaultReminders)";
+/// The same entry fields for the answer to a single-entry patch.
+const CALENDAR_ENTRY_FIELDS: &str = "id,summary,primary,accessRole,backgroundColor,timeZone";
+const EVENT_FIELDS: &str = "nextPageToken,nextSyncToken,items(id,etag,status,summary,description,location,start,end,updated,eventType,recurringEventId,colorId,reminders,extendedProperties/private)";
 const PAGE_SIZE: &str = "250";
+/// Page size and page limit of [`Google::events_in_window`]: a window never costs more requests.
+const WINDOW_PAGE_SIZE: usize = 250;
+const MAX_WINDOW_PAGES: usize = 8;
 
 pub enum EventQuery<'a> {
     /// First sync, or a resync after `Error::Gone`. The bounds apply to this request only: Google
@@ -29,6 +36,19 @@ pub enum EventQuery<'a> {
     },
     /// Changes since the previous sync. Google forbids `timeMin`/`timeMax` here, so none is sent.
     Incremental { sync_token: &'a str },
+}
+
+/// The events of one calendar over a bounded range, read on demand without a sync token.
+pub struct EventWindow {
+    /// Single events and expanded instances, ordered by start; at most the requested cap.
+    pub events: Vec<GoogleEvent>,
+    /// Google had more events than the cap (or more pages than this call reads). `events` is then
+    /// the earliest part of the range, never a sample from the middle.
+    pub truncated: bool,
+    /// The local start of the day of `now`: events that end after it are included.
+    pub window_start: DateTime<Utc>,
+    /// Events that start before it are included.
+    pub window_end: DateTime<Utc>,
 }
 
 pub struct EventSync {
@@ -56,14 +76,15 @@ pub(crate) fn bearer(token: &str) -> String {
 }
 
 impl Google {
-    pub fn list_calendars(&self, access_token: &str) -> Result<Vec<Calendar>, Error> {
+    /// The account's calendars with the default reminders it has for each.
+    pub fn list_calendars(&self, access_token: &str) -> Result<Vec<CalendarEntry>, Error> {
         let mut calendars = Vec::new();
         self.each_item(
             access_token,
             &format!("{}/users/me/calendarList", self.endpoints.api),
             &[("maxResults", PAGE_SIZE), ("fields", CALENDAR_FIELDS)],
-            |calendar: Calendar| {
-                calendars.push(calendar);
+            |entry: RawCalendarEntry| {
+                calendars.push(CalendarEntry::from(entry));
                 Ok(())
             },
         )?;
@@ -123,18 +144,102 @@ impl Google {
         })
     }
 
+    /// Reads one calendar from the start of today (in the display zone) to `now + horizon`, with
+    /// recurring events expanded, ordered by start, stopping at `cap` events. It has no sync token
+    /// and no side effect: it reads every page it needs or fails as a whole, so a failed fetch is
+    /// never returned as a shorter list. Recurring series are bounded by `horizon`.
+    pub fn events_in_window(
+        &self,
+        access_token: &str,
+        calendar: &Calendar,
+        now: DateTime<Utc>,
+        horizon: chrono::Duration,
+        cap: usize,
+    ) -> Result<EventWindow, Error> {
+        let cap = cap.max(1);
+        let window_start = local_day_start(now, self.display_zone);
+        let window_end = now + horizon;
+        let bound = |value: DateTime<Utc>| value.to_rfc3339_opts(SecondsFormat::Secs, true);
+        let (time_min, time_max) = (bound(window_start), bound(window_end));
+        let url = self.events_url(calendar, None);
+
+        let mut events: Vec<GoogleEvent> = Vec::new();
+        let mut page_token: Option<String> = None;
+        let mut complete = false;
+        for _ in 0..MAX_WINDOW_PAGES {
+            let page_size = (cap - events.len()).clamp(1, WINDOW_PAGE_SIZE).to_string();
+            let mut query = vec![
+                ("singleEvents", "true"),
+                ("orderBy", "startTime"),
+                ("maxResults", page_size.as_str()),
+                ("fields", EVENT_FIELDS),
+                ("timeMin", time_min.as_str()),
+                ("timeMax", time_max.as_str()),
+            ];
+            if let Some(token) = &page_token {
+                query.push(("pageToken", token));
+            }
+            let page: Page<RawEvent> = parse(
+                self.agent
+                    .get(&url)
+                    .header("Authorization", bearer(access_token))
+                    .query_pairs(query)
+                    .call(),
+            )?;
+            for raw in page.items {
+                if let EventChange::Upsert(event) = map_event(raw, calendar, self.display_zone)? {
+                    events.push(*event);
+                }
+            }
+
+            match page.next_page_token {
+                None => {
+                    complete = true;
+                    break;
+                }
+                Some(_) if events.len() >= cap => break,
+                Some(next) if page_token.as_ref() == Some(&next) => {
+                    return Err(Error::InvalidResponse);
+                }
+                Some(next) => page_token = Some(next),
+            }
+        }
+        // Reaching the cap, or the page limit, with pages left means Google has more.
+        let truncated = !complete;
+        tracing::info!(
+            action = "google_window_read",
+            event_count = events.len(),
+            truncated
+        );
+
+        Ok(EventWindow {
+            events,
+            truncated,
+            window_start,
+            window_end,
+        })
+    }
+
     /// Creates with a stable id derived from the draft's UUID. A retry of the same `operation_id`
-    /// after an unknown outcome returns the event that the first attempt created.
+    /// after an unknown outcome returns the event that the first attempt created. `reminders` are
+    /// sent with the event; `None` leaves them to the calendar's defaults.
     pub fn create_event(
         &self,
         access_token: &str,
         calendar: &Calendar,
         event: &CalendarEvent,
+        reminders: Option<&EventReminders>,
         operation_id: &str,
     ) -> Result<GoogleEvent, Error> {
         require_writable(calendar)?;
         let provider_id = draft_provider_id(&event.event_id)?;
-        let body = event_body(event, self.display_zone, operation_id, Some(&provider_id));
+        let body = event_body(
+            event,
+            self.display_zone,
+            operation_id,
+            Some(&provider_id),
+            reminders,
+        );
         let result = self
             .agent
             .post(&self.events_url(calendar, None))
@@ -156,24 +261,107 @@ impl Google {
 
     /// Patches with `If-Match: etag`. A stale ETag is `Error::PreconditionFailed`, unless the event
     /// already carries this `operation_id`, which means the same write was applied earlier.
+    /// `reminders: None` leaves the event's reminders as they are. `notify_guests` is
+    /// `sendUpdates=all` when true and `none` when false: pass false when nothing the guests see
+    /// changes (a reminders-only edit), so Google sends no invitation update.
+    #[expect(clippy::too_many_arguments, reason = "one request, every part named")]
     pub fn update_event(
         &self,
         access_token: &str,
         calendar: &Calendar,
         event: &CalendarEvent,
+        reminders: Option<&EventReminders>,
+        etag: &str,
+        operation_id: &str,
+        notify_guests: bool,
+    ) -> Result<GoogleEvent, Error> {
+        require_writable(calendar)?;
+        let provider_id = provider_id(calendar, &event.event_id)?;
+        let body = event_body(event, self.display_zone, operation_id, None, reminders);
+
+        self.patch_event(
+            access_token,
+            calendar,
+            provider_id,
+            etag,
+            operation_id,
+            if notify_guests { "all" } else { "none" },
+            &body,
+        )
+    }
+
+    /// Sets the event's own colour (`color_id` is Google's `colorId`), or clears it with `None`.
+    /// Same `If-Match` and operation-marker rules as [`Google::update_event`]. Guests are not
+    /// notified: a colour is not a change to the meeting.
+    pub fn set_event_color(
+        &self,
+        access_token: &str,
+        calendar: &Calendar,
+        event_id: &str,
+        color_id: Option<&str>,
         etag: &str,
         operation_id: &str,
     ) -> Result<GoogleEvent, Error> {
         require_writable(calendar)?;
-        let provider_id = provider_id(calendar, &event.event_id)?;
-        let body = event_body(event, self.display_zone, operation_id, None);
+        let provider_id = provider_id(calendar, event_id)?;
+        let body = event_color_body(color_id, operation_id);
+
+        self.patch_event(
+            access_token,
+            calendar,
+            provider_id,
+            etag,
+            operation_id,
+            "none",
+            &body,
+        )
+    }
+
+    /// Changes the colour of the account's own list entry for the calendar (`calendarList.patch`
+    /// with `colorRgbFormat=true`; needs `calendar.calendarlist`, not only its read-only form).
+    /// This is the user's view of the calendar, so every role may do it. The answer is the entry as
+    /// Google now holds it. Setting the same colour again is harmless, so a caller that cannot tell
+    /// whether it applied may repeat it.
+    pub fn set_calendar_color(
+        &self,
+        access_token: &str,
+        calendar_id: &str,
+        rgb: u32,
+    ) -> Result<Calendar, Error> {
+        let url = format!(
+            "{}/users/me/calendarList/{}",
+            self.endpoints.api,
+            segment(calendar_id)
+        );
+
+        parse(
+            self.agent
+                .patch(&url)
+                .header("Authorization", bearer(access_token))
+                .query("colorRgbFormat", "true")
+                .query("fields", CALENDAR_ENTRY_FIELDS)
+                .send_json(calendar_color_body(rgb)),
+        )
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "one request, every part named")]
+    fn patch_event(
+        &self,
+        access_token: &str,
+        calendar: &Calendar,
+        provider_id: &str,
+        etag: &str,
+        operation_id: &str,
+        send_updates: &str,
+        body: &serde_json::Value,
+    ) -> Result<GoogleEvent, Error> {
         let result = self
             .agent
             .patch(&self.events_url(calendar, Some(provider_id)))
             .header("Authorization", bearer(access_token))
             .header("If-Match", etag)
-            .query("sendUpdates", "all")
-            .send_json(&body);
+            .query("sendUpdates", send_updates)
+            .send_json(body);
 
         match parse::<RawEvent>(result) {
             Err(Error::PreconditionFailed) => self.reconcile(

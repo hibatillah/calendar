@@ -23,10 +23,21 @@ pub fn gmail_granted(granted: &str) -> bool {
         .any(|entry| entry == GMAIL_MODIFY_SCOPE || entry == "https://mail.google.com/")
 }
 
+/// Whether a granted-scope string lets Brief change calendar list entries (the calendar colour).
+/// Reading the list alone (`calendar.calendarlist.readonly`) does not; Google answers the write
+/// with 403 `insufficientPermissions` until the account reconnects with the wider scope.
+pub fn calendar_list_editable(granted: &str) -> bool {
+    granted
+        .split_whitespace()
+        .any(|entry| entry == scope("calendar.calendarlist") || entry == scope("calendar"))
+}
+
+/// `calendar.calendarlist` (read and change list entries) replaces its `.readonly` form so that a
+/// calendar's colour can be written; it still covers every read the app does.
 pub(crate) fn sign_in_scope() -> String {
     format!(
         "openid email profile {} {}",
-        scope("calendar.calendarlist.readonly"),
+        scope("calendar.calendarlist"),
         scope("calendar.events")
     )
 }
@@ -262,5 +273,21 @@ mod tests {
                 write_events: true
             }
         );
+    }
+
+    #[test]
+    fn changing_calendar_colours_needs_the_wider_list_scope() {
+        assert!(calendar_list_editable(&sign_in_scope()));
+        assert!(calendar_list_editable(&scope("calendar")));
+        // An account connected before the wider scope was requested can still read its list.
+        let before = format!(
+            "openid {} {}",
+            scope("calendar.calendarlist.readonly"),
+            scope("calendar.events")
+        );
+        assert!(!calendar_list_editable(&before));
+        assert!(Permissions::from_scope(&before).calendar_list);
+        assert!(!calendar_list_editable(""));
+        assert!(!calendar_list_editable(&scope("calendar.events")));
     }
 }

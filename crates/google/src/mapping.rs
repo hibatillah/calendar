@@ -3,6 +3,7 @@
 use crate::Error;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use brief_calendar::CalendarEvent;
+use brief_model::{EventReminders, ReminderMethod, ReminderOverride};
 use chrono::{DateTime, Duration, LocalResult, NaiveDate, NaiveTime, TimeZone, Utc};
 use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
@@ -34,6 +35,34 @@ impl Calendar {
     }
 }
 
+/// A calendar list entry: the calendar plus the default reminders the account has for it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CalendarEntry {
+    pub calendar: Calendar,
+    /// What an event that follows the defaults reminds with. `None` when Google's answer did not
+    /// include `defaultReminders` at all: unknown, which is not the same as `Some` empty list (the
+    /// calendar has none), so a missing field never silences the reminders that follow defaults.
+    pub default_reminders: Option<Vec<ReminderOverride>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RawCalendarEntry {
+    #[serde(flatten)]
+    calendar: Calendar,
+    #[serde(default)]
+    default_reminders: Option<Vec<RawReminder>>,
+}
+
+impl From<RawCalendarEntry> for CalendarEntry {
+    fn from(raw: RawCalendarEntry) -> Self {
+        Self {
+            calendar: raw.calendar,
+            default_reminders: raw.default_reminders.map(reminder_overrides),
+        }
+    }
+}
+
 /// A mapped event plus the provider data the core type has no room for.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GoogleEvent {
@@ -44,6 +73,10 @@ pub struct GoogleEvent {
     pub recurring_event_id: Option<String>,
     /// The last write operation that touched this event, used to recognise retries.
     pub operation_id: Option<String>,
+    /// Google's `colorId` when the event has a colour of its own; `None` follows the calendar.
+    pub color_id: Option<String>,
+    /// The event's `reminders`; `None` when Google's answer did not include them.
+    pub reminders: Option<EventReminders>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -69,6 +102,69 @@ struct RawExtendedProperties {
     private: HashMap<String, String>,
 }
 
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawReminders {
+    use_default: Option<bool>,
+    #[serde(default)]
+    overrides: Vec<RawReminder>,
+}
+
+#[derive(Deserialize)]
+struct RawReminder {
+    method: String,
+    minutes: Option<i64>,
+}
+
+/// Popup and email reminders with a valid lead time. Other methods (Google retired SMS) and
+/// entries without a usable number of minutes are dropped.
+fn reminder_overrides(raw: Vec<RawReminder>) -> Vec<ReminderOverride> {
+    raw.into_iter()
+        .filter_map(|reminder| {
+            let method = match reminder.method.as_str() {
+                "popup" => ReminderMethod::Popup,
+                "email" => ReminderMethod::Email,
+                _ => return None,
+            };
+            let minutes_before_start = u32::try_from(reminder.minutes?).ok()?;
+
+            Some(ReminderOverride {
+                method,
+                minutes_before_start,
+            })
+        })
+        .collect()
+}
+
+fn map_reminders(raw: RawReminders) -> EventReminders {
+    if raw.use_default == Some(true) {
+        EventReminders::UseCalendarDefaults
+    } else {
+        EventReminders::Custom(reminder_overrides(raw.overrides))
+    }
+}
+
+/// The `reminders` part of a request body. An empty own list is sent as `[]`, so a patch clears
+/// the overrides instead of leaving the old ones in place.
+fn reminders_body(reminders: &EventReminders) -> Value {
+    match reminders {
+        EventReminders::UseCalendarDefaults => json!({ "useDefault": true }),
+        EventReminders::Custom(overrides) => json!({
+            "useDefault": false,
+            "overrides": overrides
+                .iter()
+                .map(|reminder| json!({
+                    "method": match reminder.method {
+                        ReminderMethod::Popup => "popup",
+                        ReminderMethod::Email => "email",
+                    },
+                    "minutes": reminder.minutes_before_start,
+                }))
+                .collect::<Vec<_>>(),
+        }),
+    }
+}
+
 /// Only the fields the app uses; cancelled tombstones carry little more than `id` and `status`.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -87,6 +183,8 @@ pub(crate) struct RawEvent {
     updated: Option<String>,
     event_type: Option<String>,
     recurring_event_id: Option<String>,
+    color_id: Option<String>,
+    reminders: Option<RawReminders>,
     #[serde(default)]
     extended_properties: RawExtendedProperties,
 }
@@ -123,6 +221,11 @@ pub fn created_event_id(calendar: &Calendar, draft_event_id: &str) -> Result<Str
 }
 
 /// First valid instant of a date in `zone`, also when a DST gap swallows midnight.
+/// The first instant of the local day that `instant` falls on in `zone`.
+pub fn local_day_start(instant: DateTime<Utc>, zone: Tz) -> DateTime<Utc> {
+    start_of_day(instant.with_timezone(&zone).date_naive(), zone)
+}
+
 fn start_of_day(date: NaiveDate, zone: Tz) -> DateTime<Utc> {
     let mut local = date.and_time(NaiveTime::MIN);
 
@@ -206,15 +309,37 @@ pub(crate) fn map_event(
             .private
             .get(OPERATION_PROPERTY)
             .cloned(),
+        color_id: raw.color_id.filter(|color_id| !color_id.is_empty()),
+        reminders: raw.reminders.map(map_reminders),
     })))
 }
 
-/// Request body for insert (`provider_id` set) and patch. All-day events are written as dates in the display zone.
+/// Patch body that sets an event's own colour, or clears it (`None`: the event follows its
+/// calendar again; JSON `null` removes the field under patch semantics). The operation marker
+/// goes along so an unknown outcome can be settled by reading the event.
+pub(crate) fn event_color_body(color_id: Option<&str>, operation_id: &str) -> Value {
+    json!({
+        "colorId": color_id,
+        "extendedProperties": { "private": { OPERATION_PROPERTY: operation_id } },
+    })
+}
+
+/// Patch body for a calendar list entry's colour; sent with `colorRgbFormat=true`.
+pub(crate) fn calendar_color_body(rgb: u32) -> Value {
+    json!({
+        "backgroundColor": brief_model::hex_color(rgb),
+        "foregroundColor": brief_model::hex_color(brief_model::readable_foreground(rgb)),
+    })
+}
+
+/// Request body for insert (`provider_id` set) and patch. All-day events are written as dates in
+/// the display zone. `reminders: None` sends no `reminders` key, so a patch leaves them as they are.
 pub(crate) fn event_body(
     event: &CalendarEvent,
     display_zone: Tz,
     operation_id: &str,
     provider_id: Option<&str>,
+    reminders: Option<&EventReminders>,
 ) -> Value {
     let time = |instant: DateTime<Utc>| {
         if event.all_day {
@@ -233,6 +358,9 @@ pub(crate) fn event_body(
     });
     if let Some(provider_id) = provider_id {
         body["id"] = provider_id.into();
+    }
+    if let Some(reminders) = reminders {
+        body["reminders"] = reminders_body(reminders);
     }
 
     body
@@ -315,7 +443,7 @@ mod tests {
         let event = upsert(map(value, &calendar("one", "owner"), New_York)).event;
 
         assert_eq!(event.end - event.start, Duration::hours(23));
-        let body = event_body(&event, New_York, "operation", None);
+        let body = event_body(&event, New_York, "operation", None, None);
         assert_eq!(body["start"]["date"], "2026-03-08");
         assert_eq!(body["end"]["date"], "2026-03-09");
     }
@@ -325,7 +453,7 @@ mod tests {
         let all_day = |start: &str, end: &str, zone: Tz| {
             let value = json!({"id": "day", "start": {"date": start}, "end": {"date": end}});
             let event = upsert(map(value, &calendar("one", "owner"), zone)).event;
-            let body = event_body(&event, zone, "operation", None);
+            let body = event_body(&event, zone, "operation", None, None);
             assert_eq!(body["start"]["date"], start);
             assert_eq!(body["end"]["date"], end, "the end stays exclusive");
 
@@ -406,6 +534,172 @@ mod tests {
             map(backwards, &calendar("one", "owner"), Jakarta),
             EventChange::Deleted { .. }
         ));
+    }
+
+    #[test]
+    fn an_events_own_colour_is_kept_and_an_absent_one_means_the_calendar_colour() {
+        let timed = |extra: Value| {
+            let mut value = json!({"id": "a", "start": {"dateTime": "2026-10-15T09:00:00Z"}, "end": {"dateTime": "2026-10-15T10:00:00Z"}});
+            value
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            upsert(map(value, &calendar("one", "owner"), Jakarta))
+        };
+
+        assert_eq!(
+            timed(json!({"colorId": "11"})).color_id.as_deref(),
+            Some("11")
+        );
+        assert_eq!(timed(json!({})).color_id, None);
+        assert_eq!(timed(json!({"colorId": ""})).color_id, None);
+    }
+
+    #[test]
+    fn colour_bodies_clear_with_null_and_carry_the_operation_marker() {
+        let set = event_color_body(Some("5"), "operation");
+        assert_eq!(set["colorId"], "5");
+        assert_eq!(
+            set["extendedProperties"]["private"][OPERATION_PROPERTY],
+            "operation"
+        );
+        assert_eq!(event_color_body(None, "operation")["colorId"], Value::Null);
+        assert!(
+            event_color_body(None, "operation")
+                .as_object()
+                .unwrap()
+                .contains_key("colorId"),
+            "a patch only clears a field that is present and null"
+        );
+
+        let calendar = calendar_color_body(0x003366);
+        assert_eq!(calendar["backgroundColor"], "#003366");
+        assert_eq!(calendar["foregroundColor"], "#ffffff");
+        assert_eq!(calendar_color_body(0xfbd75b)["foregroundColor"], "#000000");
+    }
+
+    fn popup(minutes_before_start: u32) -> ReminderOverride {
+        ReminderOverride {
+            method: ReminderMethod::Popup,
+            minutes_before_start,
+        }
+    }
+
+    #[test]
+    fn event_reminders_map_to_defaults_overrides_or_unknown() {
+        let timed = |extra: Value| {
+            let mut value = json!({"id": "a", "start": {"dateTime": "2026-10-15T09:00:00Z"}, "end": {"dateTime": "2026-10-15T10:00:00Z"}});
+            value
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            upsert(map(value, &calendar("one", "owner"), Jakarta)).reminders
+        };
+
+        assert_eq!(
+            timed(json!({"reminders": {"useDefault": true}})),
+            Some(EventReminders::UseCalendarDefaults)
+        );
+        assert_eq!(
+            timed(json!({"reminders": {"useDefault": false, "overrides": [
+                {"method": "popup", "minutes": 30},
+                {"method": "email", "minutes": 1440},
+                {"method": "sms", "minutes": 5},
+                {"method": "popup", "minutes": -1},
+            ]}})),
+            Some(EventReminders::Custom(vec![
+                popup(30),
+                ReminderOverride {
+                    method: ReminderMethod::Email,
+                    minutes_before_start: 1440
+                },
+            ])),
+            "unknown methods and negative minutes are dropped"
+        );
+        assert_eq!(
+            timed(json!({"reminders": {"useDefault": false}})),
+            Some(EventReminders::Custom(Vec::new())),
+            "no overrides and no default means no reminders"
+        );
+        assert_eq!(
+            timed(json!({})),
+            None,
+            "an answer without reminders says nothing"
+        );
+    }
+
+    #[test]
+    fn reminders_are_written_only_when_asked_and_an_empty_list_is_explicit() {
+        let event = upsert(map(
+            json!({"id": "a", "start": {"dateTime": "2026-10-15T09:00:00Z"}, "end": {"dateTime": "2026-10-15T10:00:00Z"}}),
+            &calendar("one", "owner"),
+            Jakarta,
+        ))
+        .event;
+
+        let without = event_body(&event, Jakarta, "operation", None, None);
+        assert!(
+            !without.as_object().unwrap().contains_key("reminders"),
+            "a patch without reminders leaves the event's reminders alone"
+        );
+
+        let own = event_body(
+            &event,
+            Jakarta,
+            "operation",
+            None,
+            Some(&EventReminders::Custom(vec![popup(15)])),
+        );
+        assert_eq!(own["reminders"]["useDefault"], false);
+        assert_eq!(own["reminders"]["overrides"][0]["method"], "popup");
+        assert_eq!(own["reminders"]["overrides"][0]["minutes"], 15);
+
+        let none = event_body(
+            &event,
+            Jakarta,
+            "operation",
+            None,
+            Some(&EventReminders::Custom(Vec::new())),
+        );
+        assert_eq!(none["reminders"]["overrides"], json!([]));
+
+        let defaults = event_body(
+            &event,
+            Jakarta,
+            "operation",
+            None,
+            Some(&EventReminders::UseCalendarDefaults),
+        );
+        assert_eq!(defaults["reminders"], json!({"useDefault": true}));
+    }
+
+    #[test]
+    fn calendar_entries_keep_default_reminders_apart_from_the_calendar() {
+        let raw: RawCalendarEntry = serde_json::from_value(json!({
+            "id": "work", "summary": "Work", "accessRole": "owner",
+            "defaultReminders": [{"method": "popup", "minutes": 10}, {"method": "email", "minutes": 30}]
+        }))
+        .unwrap();
+        let entry = CalendarEntry::from(raw);
+
+        assert_eq!(entry.calendar.id, "work");
+        assert_eq!(entry.calendar.access_role, "owner");
+        let reminders = entry.default_reminders.as_deref().unwrap();
+        assert_eq!(reminders.len(), 2);
+        assert_eq!(reminders[0], popup(10));
+
+        let bare: RawCalendarEntry = serde_json::from_value(json!({"id": "plain"})).unwrap();
+        assert_eq!(
+            CalendarEntry::from(bare).default_reminders,
+            None,
+            "a field Google did not send is unknown, not an empty list"
+        );
+        let empty: RawCalendarEntry =
+            serde_json::from_value(json!({"id": "none", "defaultReminders": []})).unwrap();
+        assert_eq!(
+            CalendarEntry::from(empty).default_reminders,
+            Some(Vec::new())
+        );
     }
 
     #[test]

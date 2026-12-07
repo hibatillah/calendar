@@ -15,14 +15,16 @@ use brief_calendar::CalendarEvent;
 use brief_google::{
     CancelHandle, Config, Google, Permissions, SignIn, gmail_granted, open_in_browser,
 };
+use brief_model::{CalendarPreferences, EventReminders};
 use brief_platform::{
+    calendar_preferences,
     paths::data_directory,
     settings::{Settings, is_client_id},
     vault::{CLIENT_SECRET_KEY, CLIENT_SERVICE, GOOGLE_SERVICE, Secret, Vault},
 };
 use brief_sync::{
-    CACHE_PAST, Error, SendRequest, Store, Syncer, WriteError, WriteRequest, Written,
-    align_cache_zone, google_config, migrate_legacy_data,
+    AccountOutcome, CACHE_PAST, Error, SendRequest, Store, Syncer, WriteError, WriteRequest,
+    Written, align_cache_zone, google_config, migrate_legacy_data,
     scheduler::{self, Message, Mode},
     system_zone,
 };
@@ -37,15 +39,22 @@ use std::{
     },
 };
 
+pub mod calendar_settings;
 pub mod mail;
 pub mod snapshot;
 #[cfg(test)]
 mod tests;
+mod upcoming;
 
+pub use brief_sync::Reachability;
+pub use calendar_settings::CalendarColorResult;
+use calendar_settings::ColorJob;
 pub use mail::{MailAccountState, MailEvent};
 use mail::{MailFailure, MailJob};
 use snapshot::build_snapshot;
 pub use snapshot::{AccountView, Snapshot};
+pub use upcoming::UpcomingEvents;
+use upcoming::{UpcomingJob, UpcomingTracker};
 
 #[derive(Clone, Default, PartialEq, Eq, Debug)]
 pub enum SignInState {
@@ -55,6 +64,38 @@ pub enum SignInState {
     Waiting,
     /// How the last attempt ended, for display.
     Message(String),
+}
+
+/// Names one Gmail consent attempt ([`Handle::connect_mail_attempt`]) so a view can tell its own
+/// updates from an earlier attempt's. Ids are never reused within a process.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ConsentAttemptId(u64);
+
+/// How a tracked consent attempt ended.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum ConsentOutcome {
+    /// Gmail access was stored; the text is the notice to show.
+    Granted(String),
+    /// Nothing was stored; the text says why (denied, other account, no client, no store, ...).
+    Failed(String),
+    /// Another sign-in already holds the browser step; this attempt never started.
+    Busy,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum ConsentProgress {
+    /// The browser consent page is open for this attempt.
+    Waiting,
+    /// The one terminal update of the attempt. The snapshot that reflects a grant is sent first.
+    Finished(ConsentOutcome),
+}
+
+/// An update of a tracked consent attempt. Per attempt: at most one `Waiting`, then exactly one
+/// `Finished`, and nothing after it.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ConsentUpdate {
+    pub attempt: ConsentAttemptId,
+    pub progress: ConsentProgress,
 }
 
 /// How one write ended, matched to the request by `operation_id`.
@@ -70,8 +111,13 @@ pub enum Update {
     Write(WriteResult),
     Syncing(bool),
     SignIn(SignInState),
+    /// Progress of an attempt started with [`Handle::connect_mail_attempt`]; sent in addition to
+    /// the `SignIn` updates, which other callers keep using.
+    Consent(ConsentUpdate),
     /// A body, a send, a draft or new Inbox mail.
     Mail(MailEvent),
+    /// How a calendar colour write ended ([`Handle::set_calendar_color`]).
+    CalendarColor(CalendarColorResult),
     /// The cache itself could not be read or written.
     Error(String),
 }
@@ -80,27 +126,38 @@ pub enum Update {
 #[derive(Default)]
 pub struct Model {
     pub snapshot: Arc<Snapshot>,
+    /// A snapshot read from the cache has arrived: before it, `snapshot` is only the empty start
+    /// value and says nothing about accounts or a saved client.
+    pub snapshot_loaded: bool,
     pub syncing: bool,
     pub sign_in: SignInState,
     pub error: Option<String>,
     /// Results the views have not handled yet; take them with `std::mem::take`.
     pub finished_writes: Vec<WriteResult>,
+    /// Calendar colour results the views have not handled yet; take them with `std::mem::take`.
+    pub finished_calendar_colors: Vec<CalendarColorResult>,
     /// Mail results and new-mail notices the views have not handled yet; take them with
     /// `std::mem::take`.
     pub mail_events: Vec<MailEvent>,
+    /// Consent attempt updates in arrival order that the views have not handled yet; take them
+    /// with `std::mem::take`.
+    pub consent_updates: Vec<ConsentUpdate>,
 }
 
 impl Model {
     pub fn apply(&mut self, update: Update) {
         match update {
             Update::Snapshot(snapshot) => {
+                self.snapshot_loaded = true;
                 self.snapshot = Arc::new(snapshot);
                 self.error = None;
             }
             Update::Write(result) => self.finished_writes.push(result),
+            Update::CalendarColor(result) => self.finished_calendar_colors.push(result),
             Update::Mail(event) => self.mail_events.push(event),
             Update::Syncing(syncing) => self.syncing = syncing,
             Update::SignIn(state) => self.sign_in = state,
+            Update::Consent(update) => self.consent_updates.push(update),
             Update::Error(message) => self.error = Some(message),
         }
     }
@@ -117,13 +174,41 @@ struct Inner {
     /// Last refresh error per account id; cleared by the next successful refresh.
     errors: Mutex<HashMap<String, String>>,
     connecting: AtomicBool,
+    /// Last issued [`ConsentAttemptId`].
+    consent_attempts: AtomicU64,
     cancel: Mutex<Option<CancelHandle>>,
     /// Writes wait here for the sync thread, which owns the HTTP client and the access tokens.
-    writes: Mutex<VecDeque<WriteRequest>>,
+    writes: Mutex<VecDeque<QueuedWrite>>,
+    /// Colour writes wait here for the same thread, after the event writes.
+    color_jobs: Mutex<VecDeque<ColorJob>>,
     /// Mail jobs wait here for the same thread, after the writes.
     mail_jobs: Mutex<VecDeque<MailJob>>,
+    /// Upcoming-event reads wait here for the same thread, after the colour writes.
+    upcoming_jobs: Mutex<VecDeque<UpcomingJob>>,
+    /// Which calendars' upcoming lists go into the snapshot, and how their reads are doing.
+    upcoming: Mutex<UpcomingTracker>,
+    /// The choices of `calendar-preferences.json`, changed in memory first and saved after.
+    calendar_preferences: Mutex<CalendarPreferences>,
+    /// Held while the choices are written, so saves cannot land out of order.
+    preferences_save: Mutex<()>,
+    /// False while `calendar-preferences.json` exists but could not be read or moved aside: saving
+    /// the defaults over it would destroy the user's choices, so nothing is written this run.
+    preferences_may_save: AtomicBool,
+    /// Held while a snapshot is built and sent, so a snapshot built earlier by one thread (a
+    /// preference edit, a sign-in) can never reach the UI after a newer one or after a write result.
+    publish_order: Mutex<()>,
     /// Why each account's last Gmail sync failed; cleared by its next success.
     mail_errors: Mutex<HashMap<String, MailFailure>>,
+    /// What the last sync run that could tell says about reaching Google (see [`snapshot::Connectivity`]).
+    reachability: Mutex<Reachability>,
+    /// A [`Handle::retry_sync`] is queued and no sync has started since; more clicks add nothing.
+    retry_queued: AtomicBool,
+}
+
+/// An event write with the reminders to send along (`None`: leave them as they are).
+struct QueuedWrite {
+    request: WriteRequest,
+    reminders: Option<EventReminders>,
 }
 
 /// Commands from the UI. Cheap to clone; every send ignores a stopped worker.
@@ -164,9 +249,29 @@ impl Handle {
         let _ = self.sync.send(Message::SyncNow);
     }
 
+    /// Syncs now, also right after a sync that just finished (which [`Handle::sync_now`] skips),
+    /// for a Retry button on the offline notice. Repeated calls before that sync starts count
+    /// once, and a sync already running is not doubled: this one follows it. The result is the
+    /// next `Update::Syncing(false)` and snapshot; [`snapshot::Connectivity`] says whether Google answered.
+    pub fn retry_sync(&self) {
+        if !self.inner.retry_queued.swap(true, Ordering::SeqCst) {
+            let _ = self.sync.send(Message::Run);
+        }
+    }
+
     /// Queues a create, update or delete. It runs on the sync thread ahead of the next poll; the
     /// outcome arrives as `Update::Write`. Reuse `operation_id` to retry an unknown outcome.
     pub fn write(&self, request: WriteRequest) {
+        self.write_with_reminders(request, None);
+    }
+
+    /// [`Handle::write`] for a create or an update that also sets the event's reminders, in the
+    /// same request and the same journaled operation: `Some(UseCalendarDefaults)` follows the
+    /// calendar's defaults, `Some(Custom(list))` is the event's own list (empty means none),
+    /// `None` leaves them as they are. More than 5 reminders or one beyond 40320 minutes is
+    /// answered as `WriteError::Invalid` with nothing sent; check `EventReminders::validate`
+    /// first to say so in the form. A delete ignores reminders.
+    pub fn write_with_reminders(&self, request: WriteRequest, reminders: Option<EventReminders>) {
         if self.inner.config().is_none() {
             // No OAuth client, so there is no credential to write with.
             return self.inner.send(Update::Write(WriteResult {
@@ -175,7 +280,11 @@ impl Handle {
             }));
         }
 
-        self.inner.writes.lock().unwrap().push_back(request);
+        self.inner
+            .writes
+            .lock()
+            .unwrap()
+            .push_back(QueuedWrite { request, reminders });
         let _ = self.sync.send(Message::Run);
     }
 
@@ -213,7 +322,21 @@ impl Handle {
     /// Opens browser consent and waits for it on its own thread. One attempt at a time. Requests
     /// Calendar access only; Gmail is a separate step, [`Handle::connect_mail`].
     pub fn connect(&self) {
-        self.run_consent(|inner, config| inner.connect(config));
+        self.run_consent(None, |inner, config, attempt| {
+            inner.connect(config, attempt)
+        });
+    }
+
+    /// Reconnects one connected account (the "Reconnect Google" action): browser consent for
+    /// Calendar with that account preselected. A browser that signs in a different Google account
+    /// is refused with Google's "different account" message and nothing is stored, so a reconnect
+    /// can neither add a second account nor move a credential to another one. A grant that would
+    /// leave the account with less access than it has is refused as well. The outcome arrives like
+    /// [`Handle::connect`]'s: `Update::SignIn`, then a snapshot.
+    pub fn reconnect(&self, account_id: String) {
+        self.run_consent(None, move |inner, config, attempt| {
+            inner.reconnect(config, &account_id, attempt)
+        });
     }
 
     /// Adds Gmail access to a connected account (incremental consent): the browser asks only for
@@ -222,32 +345,63 @@ impl Handle {
     /// account keeps working as before. The outcome arrives as `Update::SignIn`, then a snapshot
     /// whose `MailSnapshot` shows the account as ready. Also the way to fix `NeedsReconnect`.
     pub fn connect_mail(&self, account_id: String) {
-        self.run_consent(move |inner, config| inner.connect_mail(config, &account_id));
+        self.run_consent(None, move |inner, config, attempt| {
+            inner.connect_mail(config, &account_id, attempt)
+        });
+    }
+
+    /// Same sign-in as [`Handle::connect_mail`], but the attempt has an identity: every
+    /// `Update::Consent` it causes carries the returned id. The attempt always ends with exactly
+    /// one `ConsentProgress::Finished`, also when it fails before the browser opens (no client,
+    /// no store, account gone, browser not started) or is refused because another sign-in is
+    /// running (`ConsentOutcome::Busy`, sent at once; the running sign-in is not touched).
+    /// `Update::SignIn` is sent as for `connect_mail`, except for those two refusals, so the
+    /// running sign-in's state is never overwritten.
+    pub fn connect_mail_attempt(&self, account_id: String) -> ConsentAttemptId {
+        let attempt =
+            ConsentAttemptId(self.inner.consent_attempts.fetch_add(1, Ordering::SeqCst) + 1);
+        self.run_consent(Some(attempt), move |inner, config, attempt| {
+            inner.connect_mail(config, &account_id, attempt)
+        });
+
+        attempt
     }
 
     fn run_consent(
         &self,
-        flow: impl FnOnce(&Inner, Config) -> Result<&'static str, String> + Send + 'static,
+        attempt: Option<ConsentAttemptId>,
+        flow: impl FnOnce(&Inner, Config, Option<ConsentAttemptId>) -> Result<&'static str, String>
+        + Send
+        + 'static,
     ) {
         let Some(config) = self.inner.config() else {
-            return;
+            // Untracked callers have always been refused silently; the UI disables them anyway.
+            return self.inner.send_consent(
+                attempt,
+                ConsentProgress::Finished(ConsentOutcome::Failed(
+                    "Add your Google OAuth client in Settings first.".into(),
+                )),
+            );
         };
         if self.inner.connecting.swap(true, Ordering::SeqCst) {
-            return;
+            return self
+                .inner
+                .send_consent(attempt, ConsentProgress::Finished(ConsentOutcome::Busy));
         }
 
         let (inner, sync) = (self.inner.clone(), self.sync.clone());
         std::thread::spawn(move || {
-            let state = match flow(&inner, config) {
+            let (message, outcome) = match flow(&inner, config, attempt) {
                 Ok(notice) => {
                     let _ = sync.send(Message::SyncNow);
-                    SignInState::Message(notice.into())
+                    (notice.to_owned(), ConsentOutcome::Granted(notice.into()))
                 }
-                Err(error) => SignInState::Message(error),
+                Err(error) => (error.clone(), ConsentOutcome::Failed(error)),
             };
             *inner.cancel.lock().unwrap() = None;
             inner.connecting.store(false, Ordering::SeqCst);
-            inner.send(Update::SignIn(state));
+            inner.send(Update::SignIn(SignInState::Message(message)));
+            inner.send_consent(attempt, ConsentProgress::Finished(outcome));
         });
     }
 
@@ -322,6 +476,16 @@ impl Inner {
         vault_service: String,
         updates: Sender<Update>,
     ) -> Arc<Self> {
+        // An unreadable file is never silently replaced by the defaults: a damaged one is set
+        // aside as a copy, one that cannot be read at all stops saving (`preferences_may_save`).
+        let start = directory
+            .as_deref()
+            .map(calendar_preferences::start_writer)
+            .unwrap_or_else(|| calendar_preferences::WriterStart {
+                preferences: CalendarPreferences::default(),
+                may_save: true,
+            });
+
         Arc::new(Self {
             config: Mutex::new(config),
             config_generation: AtomicU64::new(0),
@@ -330,10 +494,20 @@ impl Inner {
             updates,
             errors: Mutex::default(),
             connecting: AtomicBool::new(false),
+            consent_attempts: AtomicU64::new(0),
             cancel: Mutex::default(),
             writes: Mutex::default(),
+            color_jobs: Mutex::default(),
             mail_jobs: Mutex::default(),
+            upcoming_jobs: Mutex::default(),
+            upcoming: Mutex::default(),
+            calendar_preferences: Mutex::new(start.preferences),
+            preferences_save: Mutex::default(),
+            preferences_may_save: AtomicBool::new(start.may_save),
+            publish_order: Mutex::default(),
             mail_errors: Mutex::default(),
+            reachability: Mutex::default(),
+            retry_queued: AtomicBool::new(false),
         })
     }
 
@@ -343,6 +517,19 @@ impl Inner {
 
     fn send(&self, update: Update) {
         let _ = self.updates.send_blocking(update);
+    }
+
+    /// Sends a consent update for a tracked attempt; untracked callers get nothing extra.
+    fn send_consent(&self, attempt: Option<ConsentAttemptId>, progress: ConsentProgress) {
+        if let Some(attempt) = attempt {
+            self.send(Update::Consent(ConsentUpdate { attempt, progress }));
+        }
+    }
+
+    /// The browser consent page is open: the legacy `SignIn` state and the attempt's `Waiting`.
+    fn announce_waiting(&self, attempt: Option<ConsentAttemptId>) {
+        self.send(Update::SignIn(SignInState::Waiting));
+        self.send_consent(attempt, ConsentProgress::Waiting);
     }
 
     fn open_store(&self) -> Result<Store, String> {
@@ -356,17 +543,28 @@ impl Inner {
 
     /// Sends the current cache contents to the UI.
     fn publish(&self, store: &Store, vault: &Vault) {
+        // Build and send under one lock: the order of sends is then the order of builds.
+        let _in_order = self
+            .publish_order
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let errors = self.errors.lock().unwrap().clone();
         let mail_errors = self.mail_errors.lock().unwrap().clone();
+        let preferences = self.calendar_preferences.lock().unwrap().clone();
         match build_snapshot(
             store,
             vault,
             &errors,
             &mail_errors,
+            &preferences,
             self.config().is_some(),
             Utc::now(),
         ) {
-            Ok(snapshot) => self.send(Update::Snapshot(snapshot)),
+            Ok(mut snapshot) => {
+                snapshot.extras.connectivity.reachability = *self.reachability.lock().unwrap();
+                self.attach_upcoming(&mut snapshot, store, Utc::now());
+                self.send(Update::Snapshot(snapshot));
+            }
             Err(error) => {
                 tracing::warn!(action = "snapshot_failed", error = %error);
                 self.send(Update::Error(error.to_string()));
@@ -402,11 +600,15 @@ impl Inner {
             let Some((_, syncer)) = syncer.as_mut() else {
                 // No client yet: a queued write or mail job cannot run, so answer it instead of
                 // leaving it pending.
-                if let Some(request) = self.writes.lock().unwrap().pop_front() {
+                if let Some(queued) = self.writes.lock().unwrap().pop_front() {
                     self.send(Update::Write(WriteResult {
-                        operation_id: request.operation_id,
+                        operation_id: queued.request.operation_id,
                         outcome: Err(Error::Vault.into()),
                     }));
+                } else if let Some(job) = self.color_jobs.lock().unwrap().pop_front() {
+                    self.reject_color_job(job);
+                } else if let Some(job) = self.upcoming_jobs.lock().unwrap().pop_front() {
+                    self.reject_upcoming_job(job);
                 } else if let Some(job) = self.mail_jobs.lock().unwrap().pop_front() {
                     self.reject_mail_job(job);
                 }
@@ -416,13 +618,18 @@ impl Inner {
 
             // Each `Message::Run` queued one write: do it instead of a poll.
             let queued = self.writes.lock().unwrap().pop_front();
-            if let Some(request) = queued {
-                let outcome = syncer.write(&mut store, &request, refresh_token(&vault));
-                self.publish(&store, &vault);
-                self.send(Update::Write(WriteResult {
-                    operation_id: request.operation_id,
-                    outcome,
-                }));
+            if let Some(queued) = queued {
+                self.run_write(queued, syncer, &mut store, &vault);
+                return;
+            }
+            let queued_color = self.color_jobs.lock().unwrap().pop_front();
+            if let Some(job) = queued_color {
+                self.run_color_job(job, syncer, &mut store, &vault);
+                return;
+            }
+            let queued_upcoming = self.upcoming_jobs.lock().unwrap().pop_front();
+            if let Some(job) = queued_upcoming {
+                self.run_upcoming_job(job, syncer, &mut store, &vault);
                 return;
             }
             let queued_mail = self.mail_jobs.lock().unwrap().pop_front();
@@ -431,23 +638,70 @@ impl Inner {
                 return;
             }
 
-            self.send(Update::Syncing(true));
-            let now = Utc::now();
-            if let Err(error) = refresh(syncer, &mut store, &vault, &self.errors, now) {
-                self.send(Update::Error(error.to_string()));
-            }
-            self.sync_mail(syncer, &mut store, &vault, now);
-            self.publish(&store, &vault);
-            self.send(Update::Syncing(false));
+            self.sync_round(syncer, &mut store, &vault, Utc::now());
         });
     }
 
-    fn connect(&self, config: Config) -> Result<&'static str, String> {
+    /// One queued event write, then the cache goes out so the confirmed event is already in the
+    /// snapshot that precedes the result.
+    fn run_write(
+        &self,
+        queued: QueuedWrite,
+        syncer: &mut Syncer,
+        store: &mut Store,
+        vault: &Vault,
+    ) {
+        let outcome = syncer.write_with_reminders(
+            store,
+            &queued.request,
+            queued.reminders.as_ref(),
+            refresh_token(vault),
+        );
+        self.mark_upcoming_dirty(
+            store,
+            &queued.request.account_id,
+            &queued.request.calendar_id,
+            &outcome,
+        );
+        self.publish(store, vault);
+        self.send(Update::Write(WriteResult {
+            operation_id: queued.request.operation_id,
+            outcome,
+        }));
+    }
+
+    /// One poll: Calendar, then Gmail, then the snapshot. Records whether Google answered.
+    fn sync_round(
+        &self,
+        syncer: &mut Syncer,
+        store: &mut Store,
+        vault: &Vault,
+        now: DateTime<Utc>,
+    ) {
+        self.retry_queued.store(false, Ordering::SeqCst);
+        self.send(Update::Syncing(true));
+        match refresh(syncer, store, vault, &self.errors, now) {
+            Ok(outcomes) => {
+                let mut reachability = self.reachability.lock().unwrap();
+                *reachability = reachability.after(&outcomes);
+            }
+            Err(error) => self.send(Update::Error(error.to_string())),
+        }
+        self.sync_mail(syncer, store, vault, now);
+        self.publish(store, vault);
+        self.send(Update::Syncing(false));
+    }
+
+    fn connect(
+        &self,
+        config: Config,
+        attempt: Option<ConsentAttemptId>,
+    ) -> Result<&'static str, String> {
         let google = Google::new(config);
         let sign_in = google.begin_sign_in().map_err(|error| error.to_string())?;
         *self.cancel.lock().unwrap() = Some(sign_in.cancel_handle());
         open_in_browser(sign_in.authorization_url()).map_err(|error| error.to_string())?;
-        self.send(Update::SignIn(SignInState::Waiting));
+        self.announce_waiting(attempt);
 
         let store = self.open_store()?;
         let vault = Vault::new(&self.vault_service);
@@ -458,23 +712,49 @@ impl Inner {
         Ok(notice)
     }
 
-    fn connect_mail(&self, config: Config, account_id: &str) -> Result<&'static str, String> {
+    /// Consent for one existing account again; see [`Handle::reconnect`].
+    fn reconnect(
+        &self,
+        config: Config,
+        account_id: &str,
+        attempt: Option<ConsentAttemptId>,
+    ) -> Result<&'static str, String> {
         let store = self.open_store()?;
         let vault = Vault::new(&self.vault_service);
-        let email = store
-            .accounts()
-            .map_err(|error| error.to_string())?
-            .into_iter()
-            .find(|account| account.account_id == account_id)
-            .map(|account| account.email)
-            .ok_or("That account is not connected.")?;
+        let email = connected_email(&store, account_id)?;
+        let google = Google::new(config);
+        let sign_in = google
+            .begin_reconnect(account_id, &email)
+            .map_err(|error| error.to_string())?;
+        *self.cancel.lock().unwrap() = Some(sign_in.cancel_handle());
+        open_in_browser(sign_in.authorization_url()).map_err(|error| error.to_string())?;
+        self.announce_waiting(attempt);
+
+        let notice = finish_reconnect(&google, sign_in, &store, &vault, account_id)?;
+        // The old failures belong to the old credential; the next sync reports the new state.
+        self.errors.lock().unwrap().remove(account_id);
+        self.mail_errors.lock().unwrap().remove(account_id);
+        self.publish(&store, &vault);
+
+        Ok(notice)
+    }
+
+    fn connect_mail(
+        &self,
+        config: Config,
+        account_id: &str,
+        attempt: Option<ConsentAttemptId>,
+    ) -> Result<&'static str, String> {
+        let store = self.open_store()?;
+        let vault = Vault::new(&self.vault_service);
+        let email = connected_email(&store, account_id)?;
         let google = Google::new(config);
         let sign_in = google
             .begin_mail_grant(account_id, &email)
             .map_err(|error| error.to_string())?;
         *self.cancel.lock().unwrap() = Some(sign_in.cancel_handle());
         open_in_browser(sign_in.authorization_url()).map_err(|error| error.to_string())?;
-        self.send(Update::SignIn(SignInState::Waiting));
+        self.announce_waiting(attempt);
 
         let notice = finish_mail_grant(&google, sign_in, &store, &vault, account_id)?;
         self.mail_errors.lock().unwrap().remove(account_id);
@@ -496,27 +776,46 @@ impl Inner {
         }
     }
 
+    /// Local state first, credential last. The cache rows (one transaction) go first: if that
+    /// fails nothing has changed and the account stays whole and retryable. Then what Brief
+    /// remembers for the account (errors, mail errors, preferences), then the stored credential. A
+    /// failure to delete the credential after that is reported and the grant is still revoked at
+    /// Google, so no usable token is left behind either way.
     fn disconnect(&self, account_id: &str) {
         let vault = Vault::new(&self.vault_service);
-        let removed = self
-            .open_store()
-            .and_then(|store| {
-                let token = remove_account(&store, &vault, account_id)
-                    .map_err(|error| error.to_string())?;
+        let removed = self.open_store().and_then(|store| {
+            let token = remove_cached_account(&store, &vault, account_id)
+                .map_err(|error| error.to_string())?;
+
+            Ok((store, token))
+        });
+        let token = match removed {
+            Ok((store, token)) => {
                 self.errors.lock().unwrap().remove(account_id);
+                self.mail_errors.lock().unwrap().remove(account_id);
+                self.forget_account_upcoming(account_id);
+                self.forget_account_preferences(account_id);
+                if let Err(error) = vault.delete(account_id) {
+                    tracing::warn!(action = "credential_delete_failed", account_id, %error);
+                    self.send(Update::Error(
+                        "The account was removed, but its saved sign-in could not be deleted from Windows Credential Manager.".into(),
+                    ));
+                }
                 self.publish(&store, &vault);
 
-                Ok(token)
-            })
-            .inspect_err(|error| self.send(Update::Error(error.clone())));
-        tracing::info!(
-            action = "account_disconnected",
-            account_id,
-            removed = removed.is_ok()
-        );
+                token
+            }
+            Err(error) => {
+                tracing::info!(action = "account_disconnected", account_id, removed = false);
+                self.send(Update::Error(error));
+
+                return;
+            }
+        };
+        tracing::info!(action = "account_disconnected", account_id, removed = true);
 
         // Local data is already gone; revoking is best effort and may take a while.
-        if let (Ok(Some(token)), Some(config)) = (removed, self.config()) {
+        if let (Some(token), Some(config)) = (token, self.config()) {
             let outcome = Google::new(config).revoke(&token);
             tracing::info!(action = "account_revoked", succeeded = outcome.is_ok());
         }
@@ -534,50 +833,88 @@ fn refresh_token(vault: &Vault) -> impl Fn(&str) -> Option<String> + '_ {
     }
 }
 
-/// Runs one sync of every cached account and records each account's outcome.
+/// Runs one sync of every cached account, records each account's outcome and returns them.
 fn refresh(
     syncer: &mut Syncer,
     store: &mut Store,
     vault: &Vault,
     errors: &Mutex<HashMap<String, String>>,
     now: DateTime<Utc>,
-) -> Result<(), Error> {
+) -> Result<Vec<AccountOutcome>, Error> {
     let outcomes = syncer.sync_all(store, now, refresh_token(vault))?;
 
     let mut errors = errors.lock().unwrap();
-    for outcome in outcomes {
-        match outcome.result {
+    for outcome in &outcomes {
+        match &outcome.result {
             Ok(()) => errors.remove(&outcome.account_id),
-            Err(error) => errors.insert(outcome.account_id, error.to_string()),
+            Err(error) => errors.insert(outcome.account_id.clone(), error.to_string()),
         };
     }
 
-    Ok(())
+    Ok(outcomes)
 }
 
 /// Waits for the consent redirect and stores the account. Nothing is written when consent fails,
 /// so existing accounts are untouched; a repeat sign-in updates the stored credential in place,
-/// unless it would take away the Gmail access the stored credential has (or the stored credential
-/// cannot be read to compare), in which case the stored credential is kept as it is.
+/// unless it would take away access the stored credential has (Gmail or any Calendar permission),
+/// or the stored credential cannot be read to compare, in which case it is kept as it is.
 fn finish_sign_in(
     google: &Google,
     sign_in: SignIn,
     store: &Store,
     vault: &Vault,
 ) -> Result<&'static str, Error> {
+    let signed_in = complete_sign_in_for(google, sign_in, store)?;
+
+    keep_credentials(store, vault, signed_in)
+}
+
+/// [`finish_sign_in`] for [`Handle::reconnect`]: the browser must sign in `account_id` (checked in
+/// the sign-in itself), and the account must still exist when consent ends. If the user
+/// disconnected it meanwhile, the new grant is revoked instead of stored for nobody.
+fn finish_reconnect(
+    google: &Google,
+    sign_in: SignIn,
+    store: &Store,
+    vault: &Vault,
+    account_id: &str,
+) -> Result<&'static str, String> {
+    let signed_in =
+        complete_sign_in_for(google, sign_in, store).map_err(|error| error.to_string())?;
+    if !account_exists(store, account_id) {
+        let _ = google.revoke(&signed_in.credentials.refresh_token);
+
+        return Err("That account was disconnected. Nothing was stored.".into());
+    }
+
+    keep_credentials(store, vault, signed_in).map_err(|error| error.to_string())
+}
+
+fn complete_sign_in_for(
+    google: &Google,
+    sign_in: SignIn,
+    store: &Store,
+) -> Result<brief_google::SignedIn, Error> {
     let existing: Vec<String> = store
         .accounts()?
         .into_iter()
         .map(|account| account.account_id)
         .collect();
-    let signed_in = google.complete_sign_in(sign_in, &existing)?;
+
+    Ok(google.complete_sign_in(sign_in, &existing)?)
+}
+
+/// Stores a finished sign-in: the credential in the vault, the profile in the cache.
+fn keep_credentials(
+    store: &Store,
+    vault: &Vault,
+    signed_in: brief_google::SignedIn,
+) -> Result<&'static str, Error> {
     let credentials = signed_in.credentials;
 
     if signed_in.already_connected {
         match vault.load(&credentials.account.account_id) {
-            Ok(Some(previous))
-                if gmail_granted(&previous.scope) && !gmail_granted(&credentials.scope) =>
-            {
+            Ok(Some(previous)) if loses_access(&previous.scope, &credentials.scope) => {
                 return Err(brief_google::Error::AccessWouldShrink.into());
             }
             Ok(_) => {}
@@ -598,6 +935,32 @@ fn finish_sign_in(
     } else {
         "Account connected. Fetching calendars…"
     })
+}
+
+/// A new grant `after` that lacks Gmail or a Calendar permission the stored grant `before` has.
+fn loses_access(before: &str, after: &str) -> bool {
+    (gmail_granted(before) && !gmail_granted(after))
+        || loses_calendar_access(
+            Permissions::from_scope(before),
+            Permissions::from_scope(after),
+        )
+}
+
+fn loses_calendar_access(before: Permissions, after: Permissions) -> bool {
+    (before.calendar_list && !after.calendar_list)
+        || (before.read_events && !after.read_events)
+        || (before.write_events && !after.write_events)
+}
+
+/// The email of a connected account, for the consent page's `login_hint`.
+fn connected_email(store: &Store, account_id: &str) -> Result<String, String> {
+    store
+        .accounts()
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .find(|account| account.account_id == account_id)
+        .map(|account| account.email)
+        .ok_or_else(|| "That account is not connected.".to_owned())
 }
 
 /// Waits for the Gmail consent and stores the widened credential. Nothing is written unless the
@@ -641,11 +1004,7 @@ fn finish_mail_grant(
         }
         Err(error) => return Err(format!("{error} Nothing was changed.")),
     };
-    let after = credentials.permissions();
-    if (before.calendar_list && !after.calendar_list)
-        || (before.read_events && !after.read_events)
-        || (before.write_events && !after.write_events)
-    {
+    if loses_calendar_access(before, credentials.permissions()) {
         return Err(
             "Google returned Gmail access without the Calendar access this account had. Nothing was changed."
                 .into(),
@@ -681,10 +1040,14 @@ fn account_exists(store: &Store, account_id: &str) -> bool {
     })
 }
 
-/// Deletes the credential, then the cached rows. Returns the refresh token to revoke, if any.
-fn remove_account(store: &Store, vault: &Vault, account_id: &str) -> Result<Option<String>, Error> {
+/// Removes the account's cached rows (calendars, events, journal, mail; one transaction) and
+/// returns its refresh token, still in the vault, for the caller to revoke and delete.
+fn remove_cached_account(
+    store: &Store,
+    vault: &Vault,
+    account_id: &str,
+) -> Result<Option<String>, Error> {
     let secret = vault.load(account_id).ok().flatten();
-    vault.delete(account_id)?;
     store.remove_account(account_id)?;
 
     Ok(secret.map(|secret| secret.refresh_token))

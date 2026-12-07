@@ -1,6 +1,7 @@
 //! Sync behaviour against a local fake Google and an in-memory cache. Google is never contacted.
 
 use super::*;
+use crate::Reachability;
 use brief_google::Account;
 use chrono::TimeZone;
 use chrono_tz::Asia::Jakarta;
@@ -22,7 +23,7 @@ fn events_path(calendar_id: &str) -> String {
 
 /// Token endpoint and calendar list shared by most tests; `events` answers the event reads.
 /// Access tokens are `access-<refresh token>`, so a handler can tell which account is asking.
-fn google_fake(
+pub(crate) fn google_fake(
     calendar_ids: &'static [&'static str],
     events: impl Fn(&Request) -> (u16, Value) + Send + 'static,
 ) -> Fake {
@@ -335,6 +336,131 @@ fn events_that_ended_before_the_window_are_pruned() {
     assert_eq!(titles(&store), ["a:Current"]);
 }
 
+#[test]
+fn a_sync_reads_event_reminders_and_each_calendars_default_reminders() {
+    let fake = serve(|request| match request.path.as_str() {
+        "/token" => (200, json!({"access_token": "access", "expires_in": 3600})),
+        LIST => (
+            200,
+            json!({"items": [
+                {"id": "work", "accessRole": "owner",
+                 "defaultReminders": [{"method": "popup", "minutes": 20}]},
+                {"id": "home", "accessRole": "owner", "defaultReminders": []},
+                {"id": "quiet", "accessRole": "owner"},
+            ]}),
+        ),
+        _ => {
+            let mut following = event("following", "Following");
+            following["reminders"] = json!({"useDefault": true});
+            let mut own = event("own", "Own");
+            own["reminders"] =
+                json!({"useDefault": false, "overrides": [{"method": "popup", "minutes": 5}]});
+            (
+                200,
+                json!({"nextSyncToken": "t1", "items": [following, own, event("unreported", "Unreported")]}),
+            )
+        }
+    });
+    let (mut syncer, mut store) = (syncer(&fake), store(&["a"]));
+
+    assert!(sync(&mut syncer, &mut store, now())[0].is_ok());
+
+    let defaults = store.default_reminders().unwrap();
+    assert_eq!(defaults.of_calendar("a", "work").unwrap().len(), 1);
+    assert_eq!(
+        defaults.of_calendar("a", "home"),
+        Some(&[][..]),
+        "a calendar that reports an empty list is known to have none"
+    );
+    assert_eq!(
+        defaults.of_calendar("a", "quiet"),
+        None,
+        "a calendar whose answer left the field out stays unknown"
+    );
+    let lead = |id: &str| {
+        let cached = store
+            .event("a", "work", &format!("google:d29yaw:{id}"))
+            .unwrap()
+            .unwrap();
+
+        defaults.lead_minutes(&cached)
+    };
+    assert_eq!(lead("following"), vec![20]);
+    assert_eq!(lead("own"), vec![5]);
+    assert_eq!(
+        lead("unreported"),
+        vec![20],
+        "no reminders in the answer: the defaults"
+    );
+    assert!(fake.queries(&events_path("work"))[0].contains("reminders"));
+}
+
+#[test]
+fn the_time_of_the_last_successful_sync_moves_only_when_an_account_succeeded() {
+    let fake = google_fake(&["work"], |_| {
+        (200, json!({"nextSyncToken": "t", "items": []}))
+    });
+    let (mut syncer, mut store) = (syncer(&fake), store(&["a"]));
+    assert_eq!(store.last_successful_sync().unwrap(), None);
+
+    assert!(sync(&mut syncer, &mut store, now())[0].is_ok());
+    assert_eq!(store.last_successful_sync().unwrap(), Some(now()));
+
+    drop(fake);
+    let failed = sync(&mut syncer, &mut store, now() + Duration::minutes(5));
+    assert!(failed[0].is_err());
+    assert_eq!(
+        store.last_successful_sync().unwrap(),
+        Some(now()),
+        "a failed run does not look like a success"
+    );
+
+    // An older clock reading (the other process finished later) never moves the time back.
+    store
+        .record_successful_sync(now() - Duration::hours(1))
+        .unwrap();
+    assert_eq!(store.last_successful_sync().unwrap(), Some(now()));
+}
+
+#[test]
+fn offline_is_told_from_a_rejected_credential_by_whether_google_answered() {
+    let fake = google_fake(&["work"], |_| {
+        (200, json!({"nextSyncToken": "t", "items": []}))
+    });
+    let mut store = store(&["a"]);
+    let mut online_syncer = syncer(&fake);
+    let run = |syncer: &mut Syncer, store: &mut Store| {
+        syncer.sync_all(store, now(), refresh_token).unwrap()
+    };
+
+    let online = run(&mut online_syncer, &mut store);
+    assert_eq!(
+        Reachability::Unknown.after(&online),
+        Reachability::Reachable
+    );
+
+    drop(fake);
+    let offline = run(&mut online_syncer, &mut store);
+    assert_eq!(
+        Reachability::Reachable.after(&offline),
+        Reachability::Offline
+    );
+    assert_eq!(titles(&store), Vec::<String>::new());
+
+    let revoked = serve(|_| (400, json!({"error": "invalid_grant"})));
+    let mut refused = syncer(&revoked);
+    let outcomes = run(&mut refused, &mut store);
+    assert!(matches!(
+        outcomes[0].result,
+        Err(Error::Google(brief_google::Error::TokenRejected))
+    ));
+    assert_eq!(
+        Reachability::Offline.after(&outcomes),
+        Reachability::Reachable,
+        "Google answered, so this is an account problem and not an offline one"
+    );
+}
+
 pub(crate) fn calendar(id: &str) -> Calendar {
     Calendar {
         id: id.into(),
@@ -368,5 +494,7 @@ pub(crate) fn change(id: &str, title: &str) -> brief_google::EventChange {
         etag: format!("\"{title}\""),
         recurring_event_id: None,
         operation_id: None,
+        color_id: None,
+        reminders: None,
     }))
 }

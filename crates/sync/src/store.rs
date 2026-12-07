@@ -7,19 +7,23 @@
 
 use crate::Error;
 use brief_calendar::CalendarEvent;
-use brief_google::{Account, Calendar, EventChange, GoogleEvent};
+use brief_google::{Account, Calendar, CalendarEntry, EventChange, GoogleEvent};
+use brief_model::{EventReminders, ReminderOverride, popup_lead_minutes};
 use chrono::{DateTime, Utc};
-use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
-use std::{path::Path, time::Duration};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
+use std::{collections::HashMap, path::Path, time::Duration};
 
 mod cipher;
 mod journal;
 mod mail;
+mod sync_time;
+mod upcoming;
 mod zone;
 
 pub use cipher::{ENCRYPTED_BUILD, Encryption, import_legacy_cache};
 pub use journal::{Operation, OperationKind, OperationState};
 pub use mail::{CachedMail, MailCursor, SendRecord, SendState};
+pub use upcoming::{UpcomingCache, UpcomingState};
 
 const SCHEMA: &str = "
 PRAGMA user_version = 1;
@@ -40,6 +44,7 @@ CREATE TABLE IF NOT EXISTS calendars (
     sync_token TEXT,
     window_start INTEGER,
     window_end INTEGER,
+    default_reminders TEXT,
     PRIMARY KEY (account_id, calendar_id)
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS events (
@@ -59,8 +64,45 @@ CREATE TABLE IF NOT EXISTS events (
     etag TEXT NOT NULL,
     recurring_event_id TEXT,
     operation_id TEXT,
+    color_id TEXT,
+    reminders TEXT,
     PRIMARY KEY (account_id, calendar_id, event_id),
     FOREIGN KEY (account_id, calendar_id) REFERENCES calendars(account_id, calendar_id) ON DELETE CASCADE
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS upcoming_state (
+    account_id TEXT NOT NULL,
+    calendar_id TEXT NOT NULL,
+    fetched_at INTEGER NOT NULL,
+    window_start INTEGER NOT NULL,
+    window_end INTEGER NOT NULL,
+    complete_through INTEGER NOT NULL,
+    truncated INTEGER NOT NULL,
+    dirty INTEGER NOT NULL DEFAULT 0,
+    zone TEXT NOT NULL,
+    PRIMARY KEY (account_id, calendar_id),
+    FOREIGN KEY (account_id, calendar_id) REFERENCES calendars(account_id, calendar_id) ON DELETE CASCADE
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS upcoming_events (
+    account_id TEXT NOT NULL,
+    calendar_id TEXT NOT NULL,
+    event_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    start_at INTEGER NOT NULL,
+    end_at INTEGER NOT NULL,
+    timezone TEXT NOT NULL,
+    all_day INTEGER NOT NULL,
+    description TEXT NOT NULL,
+    location TEXT NOT NULL,
+    color INTEGER NOT NULL,
+    revision INTEGER NOT NULL,
+    read_only INTEGER NOT NULL,
+    etag TEXT NOT NULL,
+    recurring_event_id TEXT,
+    operation_id TEXT,
+    color_id TEXT,
+    reminders TEXT,
+    PRIMARY KEY (account_id, calendar_id, event_id),
+    FOREIGN KEY (account_id, calendar_id) REFERENCES upcoming_state(account_id, calendar_id) ON DELETE CASCADE
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS operations (
     operation_id TEXT PRIMARY KEY,
@@ -128,7 +170,10 @@ CREATE TABLE IF NOT EXISTS mail_sends (
 ) WITHOUT ROWID;
 ";
 
-const EVENT_COLUMNS: &str = "account_id, calendar_id, event_id, title, start_at, end_at, timezone, all_day, description, location, color, revision, read_only, etag, recurring_event_id, operation_id";
+const EVENT_COLUMNS: &str = "account_id, calendar_id, event_id, title, start_at, end_at, timezone, all_day, description, location, color, revision, read_only, etag, recurring_event_id, operation_id, color_id, reminders";
+
+/// A cached range, start and end.
+type Window = (DateTime<Utc>, DateTime<Utc>);
 
 /// What the next incremental sync needs, plus the range the cached events cover.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -193,6 +238,7 @@ impl Store {
         // About 0.5 MiB of page cache instead of the 2 MiB default.
         connection.pragma_update(None, "cache_size", -512)?;
         connection.execute_batch(SCHEMA)?;
+        add_missing_columns(&connection)?;
 
         Ok(Self {
             connection,
@@ -305,6 +351,82 @@ impl Store {
         Ok(calendars)
     }
 
+    /// Stores the default reminders of the calendars in `entries` (a calendar missing from the
+    /// cache is skipped). Call it with the list that was just fetched.
+    pub fn set_default_reminders(
+        &mut self,
+        account_id: &str,
+        entries: &[CalendarEntry],
+    ) -> Result<(), Error> {
+        let transaction = self.connection.transaction()?;
+        for entry in entries {
+            transaction.execute(
+                "UPDATE calendars SET default_reminders = ?3 WHERE account_id = ?1 AND calendar_id = ?2",
+                params![
+                    account_id,
+                    entry.calendar.id,
+                    // `NULL` (unknown) when Google did not send the field, never an empty list.
+                    entry
+                        .default_reminders
+                        .as_ref()
+                        .and_then(|reminders| serde_json::to_string(reminders).ok())
+                ],
+            )?;
+        }
+        transaction.commit()?;
+
+        Ok(())
+    }
+
+    /// The default reminders of every calendar whose defaults were read.
+    pub fn default_reminders(&self) -> Result<CalendarDefaultReminders, Error> {
+        let mut statement = self.connection.prepare(
+            "SELECT account_id, calendar_id, default_reminders FROM calendars
+             WHERE default_reminders IS NOT NULL",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?;
+        let mut by_calendar = HashMap::new();
+        for row in rows {
+            let (account_id, calendar_id, text) = row?;
+            if let Ok(reminders) = serde_json::from_str(&text) {
+                by_calendar.insert((account_id, calendar_id), reminders);
+            }
+        }
+
+        Ok(CalendarDefaultReminders { by_calendar })
+    }
+
+    /// Records the colour Google confirmed for a calendar (a `#rrggbb` string, like the list
+    /// entry's `backgroundColor`) on the calendar and on its cached events, so the cache matches
+    /// Google before the next sync reads it again. Other calendars and accounts are untouched.
+    pub fn set_calendar_color(
+        &mut self,
+        account_id: &str,
+        calendar_id: &str,
+        background_color: &str,
+    ) -> Result<(), Error> {
+        let transaction = self.connection.transaction()?;
+        transaction.execute(
+            "UPDATE calendars SET background_color = ?3 WHERE account_id = ?1 AND calendar_id = ?2",
+            [account_id, calendar_id, background_color],
+        )?;
+        if let Some(color) = brief_model::parse_hex_color(background_color) {
+            transaction.execute(
+                "UPDATE events SET color = ?3 WHERE account_id = ?1 AND calendar_id = ?2",
+                params![account_id, calendar_id, color],
+            )?;
+        }
+        transaction.commit()?;
+
+        Ok(())
+    }
+
     /// `None` until the first full sync of the calendar succeeded, and after `clear_sync_token`.
     pub fn sync_state(
         &self,
@@ -328,6 +450,29 @@ impl Store {
             .optional()?;
 
         Ok(state)
+    }
+
+    /// The range the cached events of a calendar cover, whether or not it still has a sync token.
+    /// A dropped token (410, zone change, reminders migration) only forces the next full sync; the
+    /// events stay cached and visible, so their range must stay readable. `None` until the first
+    /// full sync of the calendar succeeded.
+    pub fn cached_window(
+        &self,
+        account_id: &str,
+        calendar_id: &str,
+    ) -> Result<Option<Window>, Error> {
+        let window = self
+            .connection
+            .query_row(
+                "SELECT window_start, window_end FROM calendars
+                 WHERE account_id = ?1 AND calendar_id = ?2
+                   AND window_start IS NOT NULL AND window_end IS NOT NULL",
+                [account_id, calendar_id],
+                |row| Ok((seconds(row, 0)?, seconds(row, 1)?)),
+            )
+            .optional()?;
+
+        Ok(window)
     }
 
     /// After a 410: the token is dead but the cached events stay visible until the resync replaces them.
@@ -460,6 +605,93 @@ impl Store {
     }
 }
 
+/// Columns added after the first release. `CREATE TABLE IF NOT EXISTS` leaves an existing table
+/// alone, so a cache made by an older build gets them here, once.
+///
+/// The tray and the window may open the same file at the same moment, so the checks, the `ALTER`s
+/// and the token drop run in one `BEGIN IMMEDIATE` transaction: the second process waits for the
+/// first (busy timeout) and then finds nothing left to do.
+fn add_missing_columns(connection: &Connection) -> Result<(), Error> {
+    let transaction = Transaction::new_unchecked(connection, TransactionBehavior::Immediate)?;
+    add_column_if_missing(&transaction, "events", "color_id", "TEXT")?;
+    add_column_if_missing(&transaction, "calendars", "default_reminders", "TEXT")?;
+    if add_column_if_missing(&transaction, "events", "reminders", "TEXT")? {
+        // Events cached before reminders were read have none recorded, and an incremental sync
+        // only returns changed events. Dropping the tokens makes every calendar do one full sync,
+        // which fills them in; the cached events stay visible meanwhile. Only the process that
+        // added the column drops them, so a later start never drops a token a sync stored.
+        transaction.execute_batch("UPDATE calendars SET sync_token = NULL")?;
+    }
+    transaction.commit()?;
+
+    Ok(())
+}
+
+/// Adds the column when the table lacks it. Returns whether this call added it: a column that is
+/// already there, or that another connection added meanwhile ("duplicate column name"), is
+/// migrated, not an error.
+fn add_column_if_missing(
+    connection: &Connection,
+    table: &str,
+    column: &str,
+    definition: &str,
+) -> Result<bool, Error> {
+    let present: bool = connection.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2)",
+        [table, column],
+        |row| row.get(0),
+    )?;
+    if present {
+        return Ok(false);
+    }
+
+    match connection.execute_batch(&format!(
+        "ALTER TABLE {table} ADD COLUMN {column} {definition}"
+    )) {
+        Ok(()) => Ok(true),
+        Err(rusqlite::Error::SqliteFailure(_, Some(message)))
+            if message.contains("duplicate column name") =>
+        {
+            Ok(false)
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// `None` (SQL `NULL`) is "Google did not say"; a value this build cannot read is the same.
+fn reminders_json(reminders: Option<&EventReminders>) -> Option<String> {
+    reminders.and_then(|reminders| serde_json::to_string(reminders).ok())
+}
+
+fn parse_reminders(text: Option<String>) -> Option<EventReminders> {
+    text.and_then(|text| serde_json::from_str(&text).ok())
+}
+
+/// The default reminders of every cached calendar, by account and calendar. A calendar missing
+/// here has not had its defaults read yet (a cache from an older build before its first sync).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CalendarDefaultReminders {
+    by_calendar: HashMap<(String, String), Vec<ReminderOverride>>,
+}
+
+impl CalendarDefaultReminders {
+    /// `None` when the calendar's defaults are not known; `Some(&[])` when it has none.
+    pub fn of_calendar(&self, account_id: &str, calendar_id: &str) -> Option<&[ReminderOverride]> {
+        self.by_calendar
+            .get(&(account_id.to_owned(), calendar_id.to_owned()))
+            .map(Vec::as_slice)
+    }
+
+    /// Popup lead times in minutes for a cached event, longest first: its own reminders, else its
+    /// calendar's defaults, else the legacy fallback while neither is known.
+    pub fn lead_minutes(&self, cached: &CachedEvent) -> Vec<u32> {
+        popup_lead_minutes(
+            cached.google.reminders.as_ref(),
+            self.of_calendar(&cached.account_id, &cached.google.event.calendar_id),
+        )
+    }
+}
+
 fn read_event(row: &Row) -> rusqlite::Result<CachedEvent> {
     Ok(CachedEvent {
         account_id: row.get(0)?,
@@ -481,6 +713,8 @@ fn read_event(row: &Row) -> rusqlite::Result<CachedEvent> {
             etag: row.get(13)?,
             recurring_event_id: row.get(14)?,
             operation_id: row.get(15)?,
+            color_id: row.get(16)?,
+            reminders: parse_reminders(row.get(17)?),
         },
     })
 }
@@ -495,7 +729,7 @@ fn apply(
 ) -> rusqlite::Result<()> {
     let mut upsert = transaction.prepare(&format!(
         "INSERT OR REPLACE INTO events ({EVENT_COLUMNS})
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)"
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)"
     ))?;
     let mut delete = transaction.prepare(
         "DELETE FROM events WHERE account_id = ?1 AND calendar_id = ?2
@@ -522,7 +756,9 @@ fn apply(
                     event.read_only,
                     google.etag,
                     google.recurring_event_id,
-                    google.operation_id
+                    google.operation_id,
+                    google.color_id,
+                    reminders_json(google.reminders.as_ref())
                 ])?;
             }
             EventChange::Deleted { event_id } => {

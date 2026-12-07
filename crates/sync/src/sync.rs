@@ -11,11 +11,15 @@ use chrono::{DateTime, Duration, Utc};
 use chrono_tz::Tz;
 use std::collections::HashMap;
 
+mod color;
 mod mail;
+mod upcoming;
 mod write;
 
+pub use color::CalendarColorRequest;
 pub use mail::{MAIL_WINDOW, MailOutcome, MailReport, SendError, SendReceipt, SendRequest};
-pub use write::{Change, WriteError, WriteRequest, Written};
+pub use upcoming::{UPCOMING_CAP, UPCOMING_HORIZON, UPCOMING_MAX_AGE, UpcomingRefresh};
+pub use write::{Change, EventColorRequest, WriteError, WriteRequest, Written};
 
 /// How far back the full-sync window starts; the cache holds nothing older.
 pub const PAST: Duration = Duration::days(30);
@@ -97,6 +101,9 @@ impl Syncer {
         }
         store.prune_ended_before(now - PAST)?;
         store.prune_operations_before(now - FINISHED_WRITES)?;
+        if outcomes.iter().any(|outcome| outcome.result.is_ok()) {
+            store.record_successful_sync(now)?;
+        }
 
         Ok(outcomes)
     }
@@ -110,8 +117,10 @@ impl Syncer {
     ) -> Result<(), Error> {
         self.settle_unfinished(store, account_id, refresh_token)?;
         let access_token = self.access_token(account_id, refresh_token)?;
-        let calendars = self.google.list_calendars(&access_token)?;
+        let entries = self.google.list_calendars(&access_token)?;
+        let calendars: Vec<Calendar> = entries.iter().map(|entry| entry.calendar.clone()).collect();
         store.replace_calendars(account_id, &calendars)?;
+        store.set_default_reminders(account_id, &entries)?;
 
         // Calendars are independent: keep going after a failure and report the first one.
         let mut first_error = None;

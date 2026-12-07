@@ -189,6 +189,7 @@ fn cached_events_come_first_then_each_account_keeps_its_own_copy_and_failures_ke
         &vault.0,
         &HashMap::new(),
         &HashMap::new(),
+        &CalendarPreferences::default(),
         true,
         now(),
     )
@@ -206,6 +207,7 @@ fn cached_events_come_first_then_each_account_keeps_its_own_copy_and_failures_ke
         &vault.0,
         &errors.lock().unwrap(),
         &HashMap::new(),
+        &CalendarPreferences::default(),
         true,
         now(),
     )
@@ -259,6 +261,7 @@ fn cached_events_come_first_then_each_account_keeps_its_own_copy_and_failures_ke
         &vault.0,
         &errors.lock().unwrap(),
         &HashMap::new(),
+        &CalendarPreferences::default(),
         true,
         now(),
     )
@@ -301,6 +304,7 @@ fn permissions_are_reported_per_grant_and_a_missing_credential_is_unknown() {
         &vault.0,
         &HashMap::new(),
         &HashMap::new(),
+        &CalendarPreferences::default(),
         true,
         now(),
     )
@@ -391,35 +395,6 @@ fn sign_in_adds_an_account_once_refreshes_a_duplicate_and_keeps_accounts_when_de
 }
 
 #[test]
-fn disconnect_removes_the_credential_and_every_cached_row_and_returns_the_token_to_revoke() {
-    let vault = TestVault::new();
-    vault.grant("a", READ_AND_WRITE);
-    vault.grant("b", READ_AND_WRITE);
-    let store = store_with(&["a", "b"]);
-
-    let token = remove_account(&store, &vault.0, "a").unwrap();
-
-    assert_eq!(token.as_deref(), Some("refresh-a"));
-    assert!(vault.0.load("a").unwrap().is_none());
-    assert!(
-        vault.0.load("b").unwrap().is_some(),
-        "other accounts are untouched"
-    );
-    let remaining: Vec<_> = store
-        .accounts()
-        .unwrap()
-        .into_iter()
-        .map(|account| account.account_id)
-        .collect();
-    assert_eq!(remaining, ["b"]);
-    assert_eq!(
-        remove_account(&store, &vault.0, "a").unwrap(),
-        None,
-        "disconnecting twice is harmless"
-    );
-}
-
-#[test]
 fn an_unconfigured_build_publishes_cached_data_and_refuses_to_connect() {
     let directory = std::env::temp_dir().join(format!("calendar-test-{}", uuid::Uuid::new_v4()));
     let (updates, receiver) = async_channel::unbounded();
@@ -497,6 +472,7 @@ fn unfinished_writes_appear_in_the_snapshot_under_the_views_event_key() {
         &vault.0,
         &HashMap::new(),
         &HashMap::new(),
+        &CalendarPreferences::default(),
         true,
         now(),
     )
@@ -587,6 +563,7 @@ fn mail_syncs_only_accounts_with_the_grant_announces_new_inbox_mail_and_shows_ea
         &vault.0,
         &HashMap::new(),
         &inner.mail_errors.lock().unwrap(),
+        &CalendarPreferences::default(),
         true,
         Utc::now(),
     )
@@ -679,6 +656,7 @@ fn a_rejected_or_revoked_gmail_grant_is_a_reconnect_state_not_an_empty_inbox() {
         &vault.0,
         &HashMap::new(),
         &inner.mail_errors.lock().unwrap(),
+        &CalendarPreferences::default(),
         true,
         Utc::now(),
     )
@@ -704,6 +682,7 @@ fn a_rejected_or_revoked_gmail_grant_is_a_reconnect_state_not_an_empty_inbox() {
         &vault.0,
         &HashMap::new(),
         &inner.mail_errors.lock().unwrap(),
+        &CalendarPreferences::default(),
         true,
         Utc::now(),
     )
@@ -957,3 +936,277 @@ fn mail_commands_without_an_oauth_client_answer_at_once_and_bad_keys_are_refused
     }
     assert_eq!(std::mem::take(&mut model.mail_events).len(), 4);
 }
+
+fn consent_handle(
+    config: Option<Config>,
+    directory: Option<PathBuf>,
+) -> (Handle, Receiver<Update>, mpsc::Receiver<Message>) {
+    let (updates, receiver) = async_channel::unbounded();
+    let (sync, messages) = mpsc::channel();
+    let inner = Inner::new(
+        config,
+        directory,
+        format!("brief.test.{}", uuid::Uuid::new_v4()),
+        updates,
+    );
+
+    (Handle { inner, sync }, receiver, messages)
+}
+
+fn google_client() -> Option<Config> {
+    Config::new("test.apps.googleusercontent.com", "test-secret")
+}
+
+fn is_finished(update: &Update) -> bool {
+    matches!(
+        update,
+        Update::Consent(ConsentUpdate {
+            progress: ConsentProgress::Finished(_),
+            ..
+        })
+    )
+}
+
+/// Every update up to and including the first terminal consent update; fails after ten seconds.
+fn updates_until_finished(receiver: &Receiver<Update>) -> Vec<Update> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut updates = Vec::new();
+    loop {
+        match receiver.try_recv() {
+            Ok(update) => {
+                let finished = is_finished(&update);
+                updates.push(update);
+                if finished {
+                    return updates;
+                }
+            }
+            Err(_) => {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the attempt never ended"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+    }
+}
+
+fn consent_updates(updates: &[Update]) -> Vec<ConsentUpdate> {
+    updates
+        .iter()
+        .filter_map(|update| match update {
+            Update::Consent(consent) => Some(consent.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn sign_in_messages(updates: &[Update]) -> Vec<SignInState> {
+    updates
+        .iter()
+        .filter_map(|update| match update {
+            Update::SignIn(state) => Some(state.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn an_attempt_that_fails_before_the_browser_opens_still_ends_with_one_tagged_update() {
+    // A client but no data directory: the flow fails at the store, before any network call.
+    let (handle, receiver, _messages) = consent_handle(google_client(), None);
+
+    let attempt = handle.connect_mail_attempt("a".into());
+    let updates = updates_until_finished(&receiver);
+
+    let consent = consent_updates(&updates);
+    assert_eq!(
+        consent.len(),
+        1,
+        "no Waiting was sent, only the terminal update"
+    );
+    assert_eq!(consent[0].attempt, attempt);
+    let ConsentProgress::Finished(ConsentOutcome::Failed(reason)) = &consent[0].progress else {
+        panic!("an early failure is a failed attempt");
+    };
+    assert!(reason.contains("No data directory"));
+    assert_eq!(
+        sign_in_messages(&updates),
+        [SignInState::Message(reason.clone())],
+        "the legacy sign-in message is still sent"
+    );
+    assert!(
+        !handle.inner.connecting.load(Ordering::SeqCst),
+        "a retry is not refused as busy"
+    );
+    assert!(
+        receiver.try_recv().is_err(),
+        "nothing follows the terminal update"
+    );
+}
+
+#[test]
+fn an_account_that_is_gone_ends_the_attempt_before_the_browser_opens() {
+    let directory = std::env::temp_dir().join(format!("calendar-test-{}", uuid::Uuid::new_v4()));
+    let (handle, receiver, _messages) = consent_handle(google_client(), Some(directory.clone()));
+
+    let attempt = handle.connect_mail_attempt("gone".into());
+    let updates = updates_until_finished(&receiver);
+
+    assert_eq!(
+        consent_updates(&updates),
+        [ConsentUpdate {
+            attempt,
+            progress: ConsentProgress::Finished(ConsentOutcome::Failed(
+                "That account is not connected.".into()
+            )),
+        }]
+    );
+    drop(handle);
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+#[test]
+fn a_request_while_another_sign_in_runs_is_refused_at_once_with_its_own_id() {
+    let (handle, receiver, _messages) = consent_handle(google_client(), None);
+    handle.inner.connecting.store(true, Ordering::SeqCst);
+
+    let first = handle.connect_mail_attempt("a".into());
+    let second = handle.connect_mail_attempt("a".into());
+
+    assert_ne!(first, second, "every attempt has its own id");
+    let mut updates = Vec::new();
+    while let Ok(update) = receiver.try_recv() {
+        updates.push(update);
+    }
+    assert_eq!(
+        consent_updates(&updates),
+        [first, second].map(|attempt| ConsentUpdate {
+            attempt,
+            progress: ConsentProgress::Finished(ConsentOutcome::Busy),
+        }),
+        "answered on the calling thread, one terminal update each"
+    );
+    assert!(
+        sign_in_messages(&updates).is_empty(),
+        "the running sign-in's state is not overwritten"
+    );
+    assert!(
+        handle.inner.connecting.load(Ordering::SeqCst),
+        "the running sign-in keeps its hold"
+    );
+}
+
+#[test]
+fn an_untracked_caller_gets_no_consent_updates_and_a_busy_one_gets_nothing() {
+    let (handle, receiver, _messages) = consent_handle(google_client(), None);
+
+    handle.connect_mail("a".into());
+    let mut updates = Vec::new();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while sign_in_messages(&updates).is_empty() {
+        match receiver.try_recv() {
+            Ok(update) => updates.push(update),
+            Err(_) => {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the sign-in never ended"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+    }
+    assert!(consent_updates(&updates).is_empty());
+
+    handle.inner.connecting.store(true, Ordering::SeqCst);
+    handle.connect_mail("a".into());
+    assert!(
+        receiver.try_recv().is_err(),
+        "unchanged: a refused untracked call is silent"
+    );
+}
+
+#[test]
+fn a_missing_oauth_client_ends_a_tracked_attempt_without_starting_a_thread() {
+    let (handle, receiver, _messages) = consent_handle(None, None);
+
+    let attempt = handle.connect_mail_attempt("a".into());
+
+    let Ok(Update::Consent(update)) = receiver.try_recv() else {
+        panic!("the refusal is answered on the calling thread");
+    };
+    assert_eq!(update.attempt, attempt);
+    assert!(matches!(
+        update.progress,
+        ConsentProgress::Finished(ConsentOutcome::Failed(_))
+    ));
+    assert!(receiver.try_recv().is_err());
+    assert!(!handle.inner.connecting.load(Ordering::SeqCst));
+}
+
+#[test]
+fn a_started_attempt_reports_waiting_then_one_result_with_the_same_id() {
+    let (handle, receiver, messages) = consent_handle(google_client(), None);
+
+    let attempt =
+        ConsentAttemptId(handle.inner.consent_attempts.fetch_add(1, Ordering::SeqCst) + 1);
+    handle.run_consent(Some(attempt), |inner, _config, attempt| {
+        inner.announce_waiting(attempt);
+
+        Ok("Gmail access added. Fetching mail…")
+    });
+    let updates = updates_until_finished(&receiver);
+
+    assert_eq!(
+        consent_updates(&updates),
+        [
+            ConsentUpdate {
+                attempt,
+                progress: ConsentProgress::Waiting,
+            },
+            ConsentUpdate {
+                attempt,
+                progress: ConsentProgress::Finished(ConsentOutcome::Granted(
+                    "Gmail access added. Fetching mail…".into()
+                )),
+            },
+        ]
+    );
+    assert_eq!(
+        sign_in_messages(&updates),
+        [
+            SignInState::Waiting,
+            SignInState::Message("Gmail access added. Fetching mail…".into())
+        ]
+    );
+    assert!(matches!(messages.try_recv(), Ok(Message::SyncNow)));
+    assert!(!handle.inner.connecting.load(Ordering::SeqCst));
+}
+
+#[test]
+fn the_model_keeps_consent_updates_in_arrival_order() {
+    let mut model = Model::default();
+    let attempt = ConsentAttemptId(7);
+    for progress in [
+        ConsentProgress::Waiting,
+        ConsentProgress::Finished(ConsentOutcome::Busy),
+    ] {
+        model.apply(Update::Consent(ConsentUpdate { attempt, progress }));
+    }
+
+    let taken = std::mem::take(&mut model.consent_updates);
+
+    assert_eq!(taken.len(), 2);
+    assert_eq!(taken[0].progress, ConsentProgress::Waiting);
+    assert!(model.consent_updates.is_empty());
+    assert_eq!(
+        model.sign_in,
+        SignInState::Idle,
+        "the legacy state is separate"
+    );
+}
+
+mod cache_and_accounts;
+mod calendar_settings;
+mod reminders_and_offline;
+mod upcoming;

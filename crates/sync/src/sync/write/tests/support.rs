@@ -175,6 +175,24 @@ impl Harness {
         self.syncer.write(&mut self.store, &request, refresh_token)
     }
 
+    pub(super) fn write_with_reminders(
+        &mut self,
+        account_id: &str,
+        operation_id: &str,
+        change: Change,
+        reminders: Option<&brief_model::EventReminders>,
+    ) -> Result<Written, WriteError> {
+        let request = WriteRequest {
+            account_id: account_id.into(),
+            calendar_id: "work".into(),
+            operation_id: operation_id.into(),
+            change,
+        };
+
+        self.syncer
+            .write_with_reminders(&mut self.store, &request, reminders, refresh_token)
+    }
+
     pub(super) fn sync(&mut self) -> Vec<Result<(), Error>> {
         sync(&mut self.syncer, &mut self.store, now())
     }

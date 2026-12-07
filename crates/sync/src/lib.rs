@@ -3,6 +3,7 @@
 //! Blocking by design: the caller owns one background thread that runs the [`scheduler`] loop.
 //! No GUI and no async runtime. Tokens never reach SQLite or logs.
 
+mod connectivity;
 mod migrate;
 pub mod scheduler;
 mod store;
@@ -12,14 +13,17 @@ mod zone;
 use std::fmt;
 
 pub use brief_platform::migrate::{MigrateError, Outcome as MigrationOutcome};
+pub use connectivity::Reachability;
 pub use migrate::migrate_legacy_data;
 pub use store::{
-    CachedEvent, CachedMail, ENCRYPTED_BUILD, Encryption, MailCursor, Operation, OperationKind,
-    OperationState, SendRecord, SendState, Store, SyncState,
+    CachedEvent, CachedMail, CalendarDefaultReminders, ENCRYPTED_BUILD, Encryption, MailCursor,
+    Operation, OperationKind, OperationState, SendRecord, SendState, Store, SyncState,
+    UpcomingCache, UpcomingState,
 };
 pub use sync::{
-    AccountOutcome, Change, MAIL_WINDOW, MailOutcome, MailReport, PAST as CACHE_PAST, SendError,
-    SendReceipt, SendRequest, Syncer, WriteError, WriteRequest, Written,
+    AccountOutcome, CalendarColorRequest, Change, EventColorRequest, MAIL_WINDOW, MailOutcome,
+    MailReport, PAST as CACHE_PAST, SendError, SendReceipt, SendRequest, Syncer, UPCOMING_CAP,
+    UPCOMING_HORIZON, UPCOMING_MAX_AGE, UpcomingRefresh, WriteError, WriteRequest, Written,
 };
 pub use zone::{align_cache_zone, system_zone};
 

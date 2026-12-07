@@ -9,11 +9,18 @@
 //!
 //! Scope: single events, and one occurrence of a recurring series (an instance id is patched or
 //! deleted on its own). Whole-series edits are rejected with [`WriteError::SeriesEdit`].
+//!
+//! Reminders ride on a create or an update (`Syncer::write_with_reminders`): the same journal, the
+//! same request and the same settling, so they are never a second write that could fail alone.
+//!
+//! An event's own colour is an update like any other (`Syncer::set_event_color`): same journal,
+//! same `If-Match`, same settling. A calendar's colour is not an event write and is in `color.rs`.
 
 use super::Syncer;
-use crate::{Error, Operation, OperationKind, OperationState, Store};
+use crate::{CachedEvent, Error, Operation, OperationKind, OperationState, Store};
 use brief_calendar::CalendarEvent;
 use brief_google::{Calendar, EventChange, GoogleEvent, created_event_id};
+use brief_model::EventReminders;
 use chrono_tz::Tz;
 use std::fmt;
 
@@ -40,6 +47,21 @@ pub enum Change {
         event_id: String,
         expected_revision: i64,
     },
+}
+
+/// Sets an event's own colour, or clears it. Journaled and settled exactly like an update.
+pub struct EventColorRequest {
+    pub account_id: String,
+    pub calendar_id: String,
+    /// Chosen once per user action and reused for every retry of it.
+    pub operation_id: String,
+    /// The cached id of the event (an occurrence id for a recurring event).
+    pub event_id: String,
+    /// One of Google's eleven event colour ids (`brief_model::EVENT_COLORS`), or `None` to follow
+    /// the calendar's colour again.
+    pub color_id: Option<String>,
+    /// The `revision` the user was looking at; a cache that moved on makes this stale.
+    pub expected_revision: i64,
 }
 
 /// A confirmed write. For a create, `event_id` is the id the event has in the cache.
@@ -94,12 +116,86 @@ impl From<Error> for WriteError {
     }
 }
 
+/// What either kind of request asks for, borrowed, so one code path journals and sends both.
+struct Job<'a> {
+    account_id: &'a str,
+    calendar_id: &'a str,
+    operation_id: &'a str,
+    /// Sent with a create or an update; `None` leaves them as they are (or the calendar's defaults).
+    reminders: Option<&'a EventReminders>,
+    action: Action<'a>,
+}
+
+enum Action<'a> {
+    Create(&'a CalendarEvent),
+    Update {
+        event: &'a CalendarEvent,
+        expected_revision: i64,
+    },
+    Delete {
+        event_id: &'a str,
+        expected_revision: i64,
+    },
+    Color {
+        event_id: &'a str,
+        color_id: Option<&'a str>,
+        expected_revision: i64,
+    },
+}
+
+impl<'a> From<&'a WriteRequest> for Job<'a> {
+    fn from(request: &'a WriteRequest) -> Self {
+        Self {
+            account_id: &request.account_id,
+            calendar_id: &request.calendar_id,
+            operation_id: &request.operation_id,
+            reminders: None,
+            action: match &request.change {
+                Change::Create(event) => Action::Create(event),
+                Change::Update {
+                    event,
+                    expected_revision,
+                } => Action::Update {
+                    event,
+                    expected_revision: *expected_revision,
+                },
+                Change::Delete {
+                    event_id,
+                    expected_revision,
+                } => Action::Delete {
+                    event_id,
+                    expected_revision: *expected_revision,
+                },
+            },
+        }
+    }
+}
+
+impl<'a> From<&'a EventColorRequest> for Job<'a> {
+    fn from(request: &'a EventColorRequest) -> Self {
+        Self {
+            account_id: &request.account_id,
+            calendar_id: &request.calendar_id,
+            operation_id: &request.operation_id,
+            reminders: None,
+            action: Action::Color {
+                event_id: &request.event_id,
+                color_id: request.color_id.as_deref(),
+                expected_revision: request.expected_revision,
+            },
+        }
+    }
+}
+
 /// What a request resolved to before anything is sent.
 struct Plan {
     calendar: Calendar,
     kind: OperationKind,
     event_id: String,
     etag: String,
+    /// Guests get Google's update notice. False for an update that leaves everything they see as
+    /// it is (a reminders-only edit): their reminders are their own, so it is not news to them.
+    notify_guests: bool,
 }
 
 impl Syncer {
@@ -110,11 +206,51 @@ impl Syncer {
         request: &WriteRequest,
         refresh_token: impl Fn(&str) -> Option<String>,
     ) -> Result<Written, WriteError> {
-        let result = self.write_inner(store, request, &refresh_token);
+        self.run(store, &Job::from(request), &refresh_token)
+    }
+
+    /// [`Syncer::write`] for a create or an update that also sets the event's reminders:
+    /// `Some(UseCalendarDefaults)` follows the calendar again, `Some(Custom(list))` is the event's
+    /// own list (empty: none), `None` changes nothing. The limits Google enforces are checked
+    /// first and refused as [`WriteError::Invalid`] with nothing sent or journaled. A delete
+    /// ignores them.
+    pub fn write_with_reminders(
+        &mut self,
+        store: &mut Store,
+        request: &WriteRequest,
+        reminders: Option<&EventReminders>,
+        refresh_token: impl Fn(&str) -> Option<String>,
+    ) -> Result<Written, WriteError> {
+        let job = Job {
+            reminders,
+            ..Job::from(request)
+        };
+
+        self.run(store, &job, &refresh_token)
+    }
+
+    /// Sets or clears an event's own colour. The outcome is a [`WriteError`] like any event write:
+    /// `Unknown` stays pending in the journal until the next sync reads the event back.
+    pub fn set_event_color(
+        &mut self,
+        store: &mut Store,
+        request: &EventColorRequest,
+        refresh_token: impl Fn(&str) -> Option<String>,
+    ) -> Result<Written, WriteError> {
+        self.run(store, &Job::from(request), &refresh_token)
+    }
+
+    fn run(
+        &mut self,
+        store: &mut Store,
+        job: &Job,
+        refresh_token: &impl Fn(&str) -> Option<String>,
+    ) -> Result<Written, WriteError> {
+        let result = self.write_inner(store, job, refresh_token);
         tracing::info!(
             action = "event_write",
-            operation_id = %request.operation_id,
-            account_id = %request.account_id,
+            operation_id = %job.operation_id,
+            account_id = %job.account_id,
             outcome = result.as_ref().map_or_else(|error| error.to_string(), |_| "applied".into())
         );
 
@@ -124,7 +260,7 @@ impl Syncer {
     fn write_inner(
         &mut self,
         store: &mut Store,
-        request: &WriteRequest,
+        job: &Job,
         refresh_token: &impl Fn(&str) -> Option<String>,
     ) -> Result<Written, WriteError> {
         // Writes use the zone the cached rows were built in, not a newer system zone that no sync has applied yet.
@@ -132,49 +268,63 @@ impl Syncer {
             .set_display_zone(store.zone()?.unwrap_or(Tz::UTC));
         // A repeated operation id answers from the journal; it never reaches the checks below,
         // which would call an already applied update stale.
-        if let Some(existing) = store.operation(&request.operation_id)? {
+        if let Some(existing) = store.operation(job.operation_id)? {
             return self.resume(store, &existing, refresh_token);
         }
 
-        let plan = plan(store, request)?;
+        let plan = plan(store, job)?;
         let operation = store.begin_operation(&Operation {
-            operation_id: request.operation_id.clone(),
-            account_id: request.account_id.clone(),
-            calendar_id: request.calendar_id.clone(),
+            operation_id: job.operation_id.to_owned(),
+            account_id: job.account_id.to_owned(),
+            calendar_id: job.calendar_id.to_owned(),
             event_id: plan.event_id.clone(),
             kind: plan.kind,
             state: OperationState::Pending,
         })?;
 
         // Nothing has been sent yet, so failing here is a certain failure.
-        let access_token = match self.access_token(&request.account_id, refresh_token) {
+        let access_token = match self.access_token(job.account_id, refresh_token) {
             Ok(token) => token,
             Err(error) => {
                 store.finish_operation(&operation, OperationState::Failed, None)?;
                 return Err(error.into());
             }
         };
-        let sent = match &request.change {
-            Change::Create(event) => self
+        let sent = match &job.action {
+            Action::Create(event) => self
                 .google
                 .create_event(
                     &access_token,
                     &plan.calendar,
                     event,
+                    job.reminders,
                     &operation.operation_id,
                 )
                 .map(|created| EventChange::Upsert(Box::new(created))),
-            Change::Update { event, .. } => self
+            Action::Update { event, .. } => self
                 .google
                 .update_event(
                     &access_token,
                     &plan.calendar,
                     event,
+                    job.reminders,
+                    &plan.etag,
+                    &operation.operation_id,
+                    plan.notify_guests,
+                )
+                .map(|updated| EventChange::Upsert(Box::new(updated))),
+            Action::Color { color_id, .. } => self
+                .google
+                .set_event_color(
+                    &access_token,
+                    &plan.calendar,
+                    &plan.event_id,
+                    *color_id,
                     &plan.etag,
                     &operation.operation_id,
                 )
                 .map(|updated| EventChange::Upsert(Box::new(updated))),
-            Change::Delete { .. } => self
+            Action::Delete { .. } => self
                 .google
                 .delete_event(
                     &access_token,
@@ -217,7 +367,7 @@ impl Syncer {
             }
             Err(error) => {
                 let error = Error::Google(error);
-                self.forget_token_after(&request.account_id, &error);
+                self.forget_token_after(job.account_id, &error);
                 store.finish_operation(&operation, OperationState::Failed, None)?;
 
                 Err(error.into())
@@ -324,39 +474,66 @@ fn cache_change(current: Option<GoogleEvent>, event_id: &str) -> EventChange {
 }
 
 /// Checks that need no network: role, event type, scope, staleness against the cache.
-fn plan(store: &Store, request: &WriteRequest) -> Result<Plan, WriteError> {
+fn plan(store: &Store, job: &Job) -> Result<Plan, WriteError> {
     let calendar = store
-        .calendars(&request.account_id)?
+        .calendars(job.account_id)?
         .into_iter()
-        .find(|calendar| calendar.id == request.calendar_id)
+        .find(|calendar| calendar.id == job.calendar_id)
         .ok_or(Error::Google(brief_google::Error::NotFound))?;
     if !calendar.writable() {
         return Err(WriteError::ReadOnly);
     }
 
-    let (kind, event_id, etag) = match &request.change {
-        Change::Create(event) => {
+    let (kind, event_id, etag, notify_guests) = match &job.action {
+        Action::Create(event) => {
             event.validate().map_err(WriteError::Invalid)?;
+            validate_reminders(job)?;
             let event_id = created_event_id(&calendar, &event.event_id).map_err(Error::Google)?;
 
-            (OperationKind::Create, event_id, String::new())
+            (OperationKind::Create, event_id, String::new(), true)
         }
-        Change::Update {
+        Action::Update {
             event,
             expected_revision,
         } => {
             event.validate().map_err(WriteError::Invalid)?;
-            let etag = current_etag(store, request, &event.event_id, *expected_revision)?;
+            validate_reminders(job)?;
+            let cached = current_event(store, job, &event.event_id, *expected_revision)?;
+            let notify_guests = changes_what_guests_see(&cached.google.event, event);
 
-            (OperationKind::Update, event.event_id.clone(), etag)
+            (
+                OperationKind::Update,
+                event.event_id.clone(),
+                cached.google.etag,
+                notify_guests,
+            )
         }
-        Change::Delete {
+        Action::Color {
+            event_id,
+            color_id,
+            expected_revision,
+        } => {
+            if color_id.is_some_and(|color_id| brief_model::event_color(color_id).is_none()) {
+                return Err(WriteError::Invalid(
+                    "Choose one of the event colours Google offers.".into(),
+                ));
+            }
+            let etag = current_event(store, job, event_id, *expected_revision)?
+                .google
+                .etag;
+
+            // A colour is not a change to the meeting; `set_event_color` never notifies.
+            (OperationKind::Update, (*event_id).to_owned(), etag, false)
+        }
+        Action::Delete {
             event_id,
             expected_revision,
         } => {
-            let etag = current_etag(store, request, event_id, *expected_revision)?;
+            let etag = current_event(store, job, event_id, *expected_revision)?
+                .google
+                .etag;
 
-            (OperationKind::Delete, event_id.clone(), etag)
+            (OperationKind::Delete, (*event_id).to_owned(), etag, true)
         }
     };
 
@@ -365,21 +542,39 @@ fn plan(store: &Store, request: &WriteRequest) -> Result<Plan, WriteError> {
         kind,
         event_id,
         etag,
+        notify_guests,
     })
 }
 
-/// The cached ETag of an event the user may change, or the reason they may not.
-fn current_etag(
+/// Whether `wanted` differs from the cached event in anything guests see: what, when, where or
+/// the time zone it is shown in. Reminders and colour are the user's own and are not compared.
+fn changes_what_guests_see(cached: &CalendarEvent, wanted: &CalendarEvent) -> bool {
+    cached.title != wanted.title
+        || cached.start != wanted.start
+        || cached.end != wanted.end
+        || cached.all_day != wanted.all_day
+        || cached.timezone != wanted.timezone
+        || cached.location != wanted.location
+        || cached.description != wanted.description
+}
+
+fn validate_reminders(job: &Job) -> Result<(), WriteError> {
+    job.reminders
+        .map_or(Ok(()), EventReminders::validate)
+        .map_err(WriteError::Invalid)
+}
+
+/// The cached event the user may change, or the reason they may not.
+fn current_event(
     store: &Store,
-    request: &WriteRequest,
+    job: &Job,
     event_id: &str,
     expected_revision: i64,
-) -> Result<String, WriteError> {
-    let Some(cached) = store.event(&request.account_id, &request.calendar_id, event_id)? else {
+) -> Result<CachedEvent, WriteError> {
+    let Some(cached) = store.event(job.account_id, job.calendar_id, event_id)? else {
         // Expanded reads never contain a series itself, only its instances.
         let provider_id = event_id.rsplit_once(':').map_or(event_id, |parts| parts.1);
-        let is_series =
-            store.has_instances_of(&request.account_id, &request.calendar_id, provider_id)?;
+        let is_series = store.has_instances_of(job.account_id, job.calendar_id, provider_id)?;
 
         return Err(if is_series {
             WriteError::SeriesEdit
@@ -394,7 +589,7 @@ fn current_etag(
         return Err(WriteError::Stale);
     }
 
-    Ok(cached.google.etag)
+    Ok(cached)
 }
 
 #[cfg(test)]

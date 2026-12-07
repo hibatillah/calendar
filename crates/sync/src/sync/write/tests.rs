@@ -5,6 +5,8 @@ use crate::sync::tests::{change, titles};
 use serde_json::json;
 use support::{DRAFT_ID, Writes, draft, harness};
 
+mod colors;
+mod reminders;
 mod support;
 
 #[test]

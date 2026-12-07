@@ -3,7 +3,7 @@
 use super::preferences::WorkingDay;
 use super::*;
 use crate::widgets::{
-    field_shell, ghost_button, icon, muted_text, primary_button, setting_group, setting_row, switch,
+    field_shell, icon, muted_text, primary_button, setting_group, setting_row, switch,
 };
 use gpui_kit::component::input::{Input, InputState};
 
@@ -100,67 +100,13 @@ impl Shell {
         self.preferences.working_hours.working_range(date.weekday())
     }
 
-    /// A 4 px bar at the left edge of each of the eight columns over its working hours.
-    /// Columns map to dates, so the first weekday never matters for the weekday of a column.
-    pub(super) fn working_marker_layer(
-        &self,
-        first_date: NaiveDate,
-        day_width: f32,
-        horizontal_offset: f32,
-    ) -> Div {
-        let minute_height = HOUR / 60.0;
-        let mut layer = div()
-            .absolute()
-            .left(px(GUTTER))
-            .top_0()
-            .w(px(day_width * 7.0))
-            .h_full()
-            .overflow_hidden();
-        for column in 0..8 {
-            let date = first_date + Duration::days(column);
-            if let Some((from, to)) = self.working_range(date) {
-                layer = layer.child(
-                    div()
-                        .absolute()
-                        .left(px(column as f32 * day_width - horizontal_offset + 5.0))
-                        .top(px(from as f32 * minute_height))
-                        .w(px(4.0))
-                        .h(px((to - from) as f32 * minute_height))
-                        .rounded(px(2.0))
-                        .bg(rgb(working_marker_color())),
-                );
-            }
-        }
-        layer
-    }
-
     pub(super) fn working_hours_section(
         &self,
         content: Stateful<Div>,
         context: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let header = div()
-            .flex()
-            .items_center()
-            .gap(px(4.0))
-            .mb(px(14.0))
-            .child(
-                ghost_button("working-back", "General").on_click(context.listener(
-                    |app, _, window, context| {
-                        app.select_settings_section("general", window, context)
-                    },
-                )),
-            )
-            .child(div().text_color(rgb(p().muted)).child("/"))
-            .child(
-                div()
-                    .ml(px(6.0))
-                    .text_size(px(17.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Working hours"),
-            );
         let Some(form) = &self.working_form else {
-            return content.child(header);
+            return content;
         };
         let marker = form.marker;
         let first_day = if self.preferences.sunday_first { 6 } else { 0 };
@@ -238,9 +184,8 @@ impl Shell {
             )
         });
         content
-            .child(header)
             .child(setting_group(
-                "Working hours marker",
+                "Marker",
                 None,
                 [setting_row(
                     "Mark working hours",

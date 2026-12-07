@@ -1,42 +1,120 @@
+//! The Calendar sidebar: search, mini month, calendars grouped by account and the sync status.
+
 use super::*;
-use crate::widgets::{CheckState, checkbox_state, icon};
+use crate::theme::RADIUS_MD;
+use crate::widgets::icon;
+
+/// Height of one date row of the mini month.
+const MINI_ROW: f32 = 24.0;
 
 impl Shell {
-    /// The Calendar sidebar: shell top row, month picker, calendars grouped by account.
-    pub(super) fn sidebar(&self, context: &mut Context<Self>) -> Div {
-        let palette = p();
-
+    /// Content of the Calendar sidebar column (the shell draws the frame and its width).
+    pub(super) fn calendar_sidebar(&self, context: &mut Context<Self>) -> Div {
         div()
-            .w(px(SIDEBAR))
-            .h_full()
-            .flex_shrink_0()
+            .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(palette.sidebar))
-            .border_r_1()
-            .border_color(rgb(palette.border_sidebar))
-            .child(self.shell_top(context))
+            .child(self.calendar_search(context))
             .child(self.month_picker(context))
             .child(self.account_calendars(context))
+            .child(self.calendar_sync_status(context))
+    }
+
+    /// The sidebar's 50 px top row: hide button, then search (the command bar) and New event.
+    fn calendar_search(&self, context: &mut Context<Self>) -> Div {
+        div()
+            .h(px(crate::theme::HEADER_HEIGHT))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap(px(2.0))
+            .px(px(10.0))
             .child(
-                div()
-                    .h(px(34.0))
-                    .px(px(20.0))
-                    .flex()
-                    .items_center()
-                    .flex_shrink_0()
-                    .text_size(px(12.0))
-                    .text_color(rgb(palette.muted))
-                    .child(if self.syncing {
-                        "Syncing…"
-                    } else {
-                        "Up to date"
-                    }),
+                crate::widgets::nav_button("hide-sidebar", "icons/panel-left.svg", 15.0)
+                    .debug_selector(|| "hide-sidebar".into())
+                    .on_click(
+                        context
+                            .listener(|app, _, _, context| app.set_sidebar_hidden(true, context)),
+                    ),
             )
+            .child(div().flex_1())
+            .child(
+                crate::widgets::nav_button("search", "icons/search.svg", 15.0)
+                    .debug_selector(|| "search".into())
+                    .on_click(
+                        context.listener(|app, _, window, context| {
+                            app.open_command_bar(window, context)
+                        }),
+                    ),
+            )
+            .child(
+                crate::widgets::nav_button("new-event", "icons/plus.svg", 15.0)
+                    .debug_selector(|| "new-event".into())
+                    .on_click(
+                        context.listener(|app, _, window, context| app.new_event(window, context)),
+                    ),
+            )
+    }
+
+    /// "Synced" with a green dot, or what is wrong; the sidebar's last row.
+    fn calendar_sync_status(&self, context: &mut Context<Self>) -> Div {
+        let palette = p();
+        let (color, text): (u32, String) = if !self.accounts_needing_reconnect().is_empty() {
+            (palette.destructive, "Reconnect needed".into())
+        } else if self.snapshot.connectivity().is_offline() {
+            (
+                palette.destructive,
+                match self.last_sync_clock() {
+                    Some(clock) => format!("Offline · saved at {clock}"),
+                    None => "Offline".into(),
+                },
+            )
+        } else if self.syncing {
+            (palette.muted, "Syncing…".into())
+        } else if self.store_error.is_some() {
+            (palette.destructive, "Could not read the cache".into())
+        } else {
+            (
+                palette.success,
+                self.snapshot
+                    .connectivity()
+                    .last_successful_sync
+                    .map_or_else(
+                        || "Up to date".to_owned(),
+                        |time| format!("Synced {}", synced_ago((Utc::now() - time).num_minutes())),
+                    ),
+            )
+        };
+
+        div()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .px(px(10.0))
+            .pt(px(8.0))
+            .pb(px(10.0))
+            .text_size(px(11.5))
+            .text_color(rgb(palette.muted))
+            .child(
+                crate::widgets::nav_button("calendar-help", "icons/ellipsis.svg", 15.0)
+                    .debug_selector(|| "calendar-help".into())
+                    .when(self.help_menu_open, |button| button.bg(rgb(palette.hover)))
+                    .on_click(context.listener(|app, _, _, context| {
+                        app.help_menu_open = !app.help_menu_open;
+                        app.close_zone_and_days();
+                        context.notify();
+                    })),
+            )
+            .child(div().size(px(6.0)).rounded_full().bg(rgb(color)))
+            .child(div().flex_1().truncate().child(text))
     }
 
     fn month_picker(&self, context: &mut Context<Self>) -> Div {
         let palette = p();
+        let focus_month = self.focus_date().month();
+        let title_text = self.focus_date().format("%B %Y").to_string();
+        let month_title = title_text.clone();
         let mut cells = self.display_month_cells();
         // Keep the trailing visible date in the mini calendar even in six-row months.
         if self.date_visible(*cells.last().unwrap() + Duration::days(1)) {
@@ -52,26 +130,25 @@ impl Shell {
         };
 
         div()
-            .px(px(12.0))
+            .px(px(4.0))
             .child(
                 div()
-                    .h(px(32.0))
-                    .mt(px(8.0))
-                    .pl(px(6.0))
+                    .h(px(26.0))
+                    .pl(px(8.0))
                     .flex()
                     .items_center()
                     .child(
                         div()
                             .flex_1()
-                            .text_size(px(13.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(self.date.format("%B %Y").to_string()),
+                            .debug_selector(move || format!("mini-month-{month_title}"))
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(title_text),
                     )
                     .child(
                         nav_button("month-prev", "icons/chevron-up.svg", 12.0).on_click(
                             context.listener(|app, _, _, context| {
-                                app.date = app.date.with_day(1).unwrap() - Duration::days(1);
-                                app.horizontal_fraction = 0.0;
+                                app.shift_mini_month(false);
                                 context.notify();
                             }),
                         ),
@@ -79,10 +156,7 @@ impl Shell {
                     .child(
                         nav_button("month-next", "icons/chevron-down.svg", 12.0).on_click(
                             context.listener(|app, _, _, context| {
-                                app.date = (app.date.with_day(1).unwrap() + Duration::days(32))
-                                    .with_day(1)
-                                    .unwrap();
-                                app.horizontal_fraction = 0.0;
+                                app.shift_mini_month(true);
                                 context.notify();
                             }),
                         ),
@@ -91,15 +165,14 @@ impl Shell {
             .child(
                 div()
                     .flex()
-                    .mt(px(4.0))
+                    .mt(px(2.0))
                     .children(weekdays.into_iter().map(|day| {
                         div()
                             .flex_1()
-                            .h(px(22.0))
+                            .h(px(20.0))
                             .text_center()
-                            .line_height(px(22.0))
-                            .text_size(px(11.0))
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .line_height(px(20.0))
+                            .text_size(px(10.5))
                             .text_color(rgb(palette.muted))
                             .child(day)
                     })),
@@ -107,64 +180,68 @@ impl Shell {
             .children(cells.chunks(7).enumerate().map(|(row, dates)| {
                 div()
                     .flex()
-                    .h(px(28.0))
-                    .mt(px(2.0))
+                    .h(px(MINI_ROW))
                     .children(dates.iter().enumerate().map(|(column, date)| {
                         let date = *date;
                         div()
                             .id(("month-day", row * 7 + column))
                             .flex_1()
-                            .h(px(28.0))
+                            .h(px(MINI_ROW))
                             .flex()
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
                             .text_size(px(12.0))
-                            .font_weight(FontWeight::SEMIBOLD)
                             .when(self.date_visible(date), |element| {
-                                element.bg(rgb(palette.sidebar_accent))
+                                element.bg(rgb(palette.track))
                             })
                             .when(
                                 !self.date_visible(date - Duration::days(1)) || column == 0,
-                                |element| element.rounded_l(px(8.0)),
+                                |element| element.rounded_l(px(RADIUS_MD)),
                             )
                             .when(
                                 !self.date_visible(date + Duration::days(1)) || column == 6,
-                                |element| element.rounded_r(px(8.0)),
+                                |element| element.rounded_r(px(RADIUS_MD)),
                             )
-                            .text_color(rgb(if date.month() == self.date.month() {
+                            .text_color(rgb(if date.month() == focus_month {
                                 palette.foreground
                             } else {
-                                palette.muted
+                                palette.faint
                             }))
-                            .when(date.month() != self.date.month(), |element| {
-                                element.font_weight(FontWeight::MEDIUM)
+                            .when(date != today, |element| {
+                                element.hover(|style| style.bg(rgb(palette.hover)))
                             })
-                            .when(date == today, |element| {
-                                element
-                                    .rounded(px(8.0))
-                                    .bg(rgb(palette.accent))
-                                    .text_color(rgb(palette.accent_foreground))
-                            })
-                            .hover(|style| style.bg(rgb(palette.hover)))
                             .on_click(context.listener(move |app, _, _, context| {
-                                app.date = date;
-                                app.horizontal_fraction = 0.0;
+                                app.select_date(date);
                                 tracing::info!(action = "date_selected");
                                 context.notify();
                             }))
-                            .child(date.day().to_string())
+                            .child(
+                                div()
+                                    .size(px(MINI_ROW - 2.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .when(date == today, |chip| {
+                                        chip.rounded(px(crate::theme::RADIUS_CHIP))
+                                            .bg(rgb(palette.today))
+                                            .text_color(rgb(palette.on_today))
+                                    })
+                                    .child(date.day().to_string()),
+                            )
                     }))
             }))
     }
 
-    /// One block per account: an account checkbox, then its calendars. Colours are the account's.
+    /// One block per account: its address with a chevron that folds the list, then its calendars
+    /// with a coloured tick, and "Add calendar account".
     fn account_calendars(&self, context: &mut Context<Self>) -> Stateful<Div> {
         let palette = p();
 
         div()
             .id("account-calendars")
-            .px(px(12.0))
+            .px(px(6.0))
+            .pt(px(12.0))
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
@@ -175,24 +252,8 @@ impl Shell {
                     .filter(|account| !account.calendars.is_empty())
                     .map(|account| {
                         let account_id = account.account_id.clone();
-                        let color = account.color();
-                        let shown = account
-                            .calendars
-                            .iter()
-                            .filter(|calendar| !self.hidden_calendars.contains(&calendar.key))
-                            .count();
-                        let state = if shown == 0 {
-                            CheckState::Off
-                        } else if shown == account.calendars.len() {
-                            CheckState::On
-                        } else {
-                            CheckState::Mixed
-                        };
+                        let collapsed = self.collapsed_accounts.contains(&account.account_id);
                         div()
-                            .mt(px(12.0))
-                            .pt(px(8.0))
-                            .border_t_1()
-                            .border_color(rgb(palette.divider))
                             .child(
                                 div()
                                     .id(SharedString::from(format!("account-{account_id}")))
@@ -200,22 +261,21 @@ impl Shell {
                                     .on_mouse_down(MouseButton::Left, |_, _, context| {
                                         context.stop_propagation()
                                     })
-                                    .h(px(30.0))
-                                    .px(px(6.0))
+                                    .h(px(26.0))
+                                    .px(px(8.0))
                                     .flex()
                                     .items_center()
-                                    .gap(px(10.0))
-                                    .rounded(px(8.0))
+                                    .gap(px(6.0))
+                                    .rounded(px(RADIUS_MD))
                                     .cursor_pointer()
-                                    .hover(|style| style.bg(rgb(palette.sidebar_accent)))
-                                    .child(checkbox_state(color, state))
+                                    .hover(|style| style.bg(rgb(palette.sidebar_hover)))
                                     .child(
                                         div()
                                             .flex_1()
                                             .min_w_0()
                                             .truncate()
-                                            .text_size(px(13.0))
-                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_size(px(12.0))
+                                            .text_color(rgb(palette.muted))
                                             .child(account.email.clone()),
                                     )
                                     .when(account.needs_reconnect(), |element| {
@@ -225,59 +285,121 @@ impl Shell {
                                             palette.destructive,
                                         ))
                                     })
+                                    .child(icon(
+                                        if collapsed {
+                                            "icons/chevron-right.svg"
+                                        } else {
+                                            "icons/chevron-down.svg"
+                                        },
+                                        12.0,
+                                        palette.muted,
+                                    ))
                                     .on_click(context.listener(move |app, _, _, context| {
-                                        app.toggle_account_calendars(&account_id, context)
+                                        if !app.collapsed_accounts.remove(&account_id) {
+                                            app.collapsed_accounts.insert(account_id.clone());
+                                        }
+                                        context.notify();
                                     })),
                             )
-                            .children(account.calendars.iter().map(|calendar| {
-                                let calendar_key = calendar.key.clone();
-                                calendar_toggle(
-                                    SharedString::from(format!("calendar-{}", calendar.key)),
-                                    SharedString::from(calendar.summary.clone()),
-                                    calendar.color,
-                                    !self.hidden_calendars.contains(&calendar.key),
-                                )
-                                .on_click(context.listener(
-                                    move |app, _, _, context| {
-                                        if !app.hidden_calendars.remove(&calendar_key) {
-                                            app.hidden_calendars.insert(calendar_key.clone());
-                                        }
-                                        tracing::info!(action = "calendar_visibility_changed");
-                                        context.notify();
-                                    },
-                                ))
-                            }))
+                            .when(!collapsed, |block| {
+                                block.children(account.calendars.iter().map(|calendar| {
+                                    let calendar_key = calendar.key.clone();
+                                    let tile_key = calendar.key.clone();
+                                    let menu_key = calendar.key.clone();
+                                    let current = self
+                                        .upcoming_panel
+                                        .as_ref()
+                                        .is_some_and(|panel| panel.calendar_key == calendar.key);
+                                    calendar_row(
+                                        SharedString::from(format!("calendar-{}", calendar.key)),
+                                        SharedString::from(calendar.summary.clone()),
+                                        crate::theme::tone(
+                                            self.calendar_color_override(&calendar.key)
+                                                .unwrap_or(calendar.color),
+                                        ),
+                                        (
+                                            !self.hidden_calendars.contains(&calendar.key),
+                                            super::upcoming::is_feed(
+                                                &calendar.key,
+                                                calendar.writable,
+                                            ),
+                                            current,
+                                        ),
+                                        self.snapshot.calendar_extras(&calendar.key).is_default,
+                                        Some(Box::new(context.listener(
+                                            move |app, event: &MouseDownEvent, _, context| {
+                                                app.calendar_menu =
+                                                    Some((menu_key.clone(), event.position));
+                                                context.notify();
+                                            },
+                                        ))),
+                                        Some(Box::new(context.listener(
+                                            move |app, _, _, context| {
+                                                app.toggle_calendar_visibility(&tile_key);
+                                                tracing::info!(
+                                                    action = "calendar_visibility_changed"
+                                                );
+                                                context.notify();
+                                            },
+                                        ))),
+                                    )
+                                    .on_click(
+                                        context.listener(move |app, _, _, context| {
+                                            app.toggle_upcoming(&calendar_key, context);
+                                            tracing::info!(action = "calendar_panel_toggled");
+                                        }),
+                                    )
+                                }))
+                            })
                     }),
             )
+            .child(
+                div()
+                    .id("add-calendar-account")
+                    .occlude()
+                    .cursor_pointer()
+                    .debug_selector(|| "add-calendar-account".into())
+                    .h(px(30.0))
+                    .mt(px(2.0))
+                    .px(px(10.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .rounded(px(RADIUS_MD))
+                    .text_size(px(13.0))
+                    .text_color(rgb(palette.muted))
+                    .hover(|style| style.bg(rgb(palette.sidebar_hover)))
+                    .child(icon("icons/plus.svg", 15.0, palette.muted))
+                    .child("Add calendar account")
+                    .on_click(context.listener(|app, _, window, context| {
+                        app.open_settings("accounts", window, context)
+                    })),
+            )
     }
+}
 
-    /// The account checkbox: hides all of an account's calendars, or shows them all again.
-    pub(super) fn toggle_account_calendars(
-        &mut self,
-        account_id: &str,
-        context: &mut Context<Self>,
-    ) {
-        let Some(account) = self
-            .snapshot
-            .accounts
-            .iter()
-            .find(|account| account.account_id == account_id)
-        else {
-            return;
-        };
-        let keys: Vec<String> = account
-            .calendars
-            .iter()
-            .map(|calendar| calendar.key.clone())
-            .collect();
-        if keys.iter().any(|key| !self.hidden_calendars.contains(key)) {
-            self.hidden_calendars.extend(keys);
-        } else {
-            for key in &keys {
-                self.hidden_calendars.remove(key);
-            }
-        }
-        tracing::info!(action = "account_visibility_changed");
-        context.notify();
+/// "just now", "2 min ago", "3 h ago" or "2 days ago" for a sync `minutes` ago.
+pub(super) fn synced_ago(minutes: i64) -> String {
+    match minutes {
+        ..=0 => "just now".to_owned(),
+        1..=59 => format!("{minutes} min ago"),
+        60..=1439 => format!("{} h ago", minutes / 60),
+        _ => format!("{} days ago", minutes / 1440),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::synced_ago;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn the_sync_age_reads_as_minutes_hours_or_days() {
+        assert_eq!(synced_ago(-3), "just now");
+        assert_eq!(synced_ago(0), "just now");
+        assert_eq!(synced_ago(2), "2 min ago");
+        assert_eq!(synced_ago(59), "59 min ago");
+        assert_eq!(synced_ago(60), "1 h ago");
+        assert_eq!(synced_ago(1440), "1 days ago");
     }
 }

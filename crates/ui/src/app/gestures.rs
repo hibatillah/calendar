@@ -17,7 +17,7 @@ pub(super) enum GestureKind {
 pub(super) struct Gesture {
     kind: GestureKind,
     /// The event as it was (the draft for a create).
-    event: CalendarEvent,
+    pub(super) event: CalendarEvent,
     origin: Point<Pixels>,
     pub preview: Option<CalendarEvent>,
 }
@@ -25,11 +25,13 @@ pub(super) struct Gesture {
 const DRAG_THRESHOLD: f32 = 4.0;
 const MINIMUM_MINUTES: i64 = 15;
 
-impl Shell {
-    pub(super) fn day_width(&self, window: &Window) -> f32 {
-        (f32::from(window.viewport_size().width) - self.sidebar_width() - GUTTER).max(560.0) / 7.0
+impl Gesture {
+    pub(super) fn is_move(&self) -> bool {
+        self.kind == GestureKind::Move
     }
+}
 
+impl Shell {
     pub(super) fn begin_gesture(
         &mut self,
         kind: GestureKind,
@@ -37,6 +39,8 @@ impl Shell {
         position: Point<Pixels>,
         context: &mut Context<Self>,
     ) {
+        self.multi_selected.clear();
+        self.hover_slot = None;
         self.gesture = Some(Gesture {
             kind,
             event,
@@ -55,11 +59,12 @@ impl Shell {
     ) {
         let bounds = self.scroll.bounds();
         let day_width = self.day_width(window);
-        let x =
-            f32::from(position.x - bounds.origin.x) - GUTTER + self.horizontal_fraction * day_width;
+        let x = f32::from(position.x - bounds.origin.x) - self.gutter_width()
+            + self.horizontal_fraction * day_width;
         let y = f32::from(position.y - bounds.origin.y - self.scroll.offset().y);
-        let day = ((x / day_width).floor() as i64).clamp(0, 7);
-        let minute = snap_minutes(y * 60.0 / HOUR).clamp(0, 1440 - MINIMUM_MINUTES) as u32;
+        let day = ((x / day_width).floor() as i64).clamp(0, self.visible_days());
+        let minute =
+            snap_minutes(y * 60.0 / self.hour_height()).clamp(0, 1440 - MINIMUM_MINUTES) as u32;
         let date = self.date + Duration::days(day);
         match self.draft(date, minute, 60) {
             Ok(draft) => self.begin_gesture(GestureKind::Create, draft, position, context),
@@ -76,7 +81,11 @@ impl Shell {
         window: &Window,
         context: &mut Context<Self>,
     ) {
+        if self.gesture.is_none() {
+            return self.update_hover_slot(position, window, context);
+        }
         let day_width = self.day_width(window);
+        let hour_height = self.hour_height();
         let timezone = self.timezone;
         let Some(gesture) = &self.gesture else {
             return;
@@ -95,7 +104,7 @@ impl Shell {
             return;
         }
 
-        let minutes = snap_minutes(vertical * 60.0 / HOUR);
+        let minutes = snap_minutes(vertical * 60.0 / hour_height);
         let days = (horizontal / day_width).round() as i64;
         let mut preview = original.clone();
         match kind {

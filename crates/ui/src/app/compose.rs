@@ -7,9 +7,10 @@ use super::settings::SENDING_ENABLED;
 use super::*;
 use crate::mail::Compose;
 use crate::service::MailEvent;
+use crate::theme::{HEADER_HEIGHT, RADIUS_XL};
 use crate::widgets::{
-    Tone, banner, chip, disabled, ghost_button, icon, muted_text, nav_button, overlay_shadow,
-    small_primary_button_with,
+    Tone, banner, chip, disabled_because, ghost_button, icon, icon_button_tinted, muted_text,
+    nav_button, overlay_shadow, primary_button_with,
 };
 use brief_mail::ComposeDraft;
 use brief_sync::{SendError, SendRequest};
@@ -185,13 +186,19 @@ impl Shell {
             .account(&compose.from_account_id)
             .is_some_and(|account| account.can_send());
         let idle = compose.in_flight.is_none();
-        let can_send = draft.can_send() && SENDING_ENABLED && idle && sender_ready;
-        let can_save = SENDING_ENABLED
-            && idle
-            && sender_ready
-            && (!draft.to.is_empty()
-                || !draft.subject.trim().is_empty()
-                || !draft.body.trim().is_empty());
+        let send_blocked = blocked_reason(
+            (SENDING_ENABLED, idle, sender_ready),
+            (draft.can_send(), "Add a valid recipient first"),
+        );
+        let save_blocked = blocked_reason(
+            (SENDING_ENABLED, idle, sender_ready),
+            (
+                !draft.to.is_empty()
+                    || !draft.subject.trim().is_empty()
+                    || !draft.body.trim().is_empty(),
+                "Write something first",
+            ),
+        );
         let send_label = if !idle {
             "Sending…"
         } else if compose.unknown_send {
@@ -215,55 +222,56 @@ impl Shell {
                 .border_b_1()
                 .border_color(rgb(palette.border))
                 .text_size(px(13.0))
-                .child(div().w(px(52.0)).flex_shrink_0().child(muted_text(label)))
+                .child(
+                    div()
+                        .w(px(52.0))
+                        .flex_shrink_0()
+                        .text_color(rgb(palette.muted))
+                        .child(label),
+                )
                 .child(div().flex_1().min_w_0().child(content))
         };
-        let send = small_primary_button_with(
+        let send = primary_button_with(
             "compose-send",
             div()
                 .flex()
                 .items_center()
                 .gap(px(6.0))
-                .child(icon("icons/send.svg", 14.0, palette.accent_foreground))
+                .child(icon("icons/send.svg", 14.0, palette.on_primary))
                 .child(send_label),
         );
 
-        div()
-            .id("compose")
-            .occlude()
-            .on_scroll(|_, _, context| context.stop_propagation())
-            .on_mouse_down(MouseButton::Left, |_, _, context| {
-                context.stop_propagation()
-            })
-            .absolute()
-            .right(px(24.0))
-            .bottom(px(20.0))
-            .w(px(520.0))
-            .h(px(520.0))
+        let dialog = div()
+            .debug_selector(|| "compose-dialog".into())
+            .w(px(680.0))
+            .max_w_full()
+            .h(px(580.0))
+            .max_h_full()
             .flex()
             .flex_col()
-            .rounded(px(12.0))
+            .rounded(px(RADIUS_XL))
             .overflow_hidden()
-            .bg(rgb(palette.surface))
+            .bg(rgb(palette.popover))
             .border_1()
             .border_color(rgb(palette.border))
             .shadow(overlay_shadow())
             .child(
                 div()
-                    .h(px(40.0))
-                    .pl_4()
-                    .pr_2()
+                    .h(px(48.0))
+                    .pl(px(16.0))
+                    .pr(px(12.0))
                     .flex()
                     .items_center()
                     .flex_shrink_0()
-                    .bg(rgb(palette.hover))
+                    .border_b_1()
+                    .border_color(rgb(palette.border))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(13.0))
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(px(14.0))
+                            .font_weight(FontWeight::MEDIUM)
                             .child(if draft.subject.trim().is_empty() {
                                 "New message".to_owned()
                             } else {
@@ -359,7 +367,7 @@ impl Shell {
             })
             .child(
                 div()
-                    .h(px(48.0))
+                    .h(px(52.0))
                     .px_3()
                     .flex()
                     .items_center()
@@ -367,6 +375,27 @@ impl Shell {
                     .flex_shrink_0()
                     .border_t_1()
                     .border_color(rgb(palette.border))
+                    .child(disabled_because(
+                        icon_button_tinted("compose-attach", "icons/paperclip.svg", palette.muted),
+                        "Attachments are not supported yet",
+                    ))
+                    .child(
+                        div()
+                            .h(px(18.0))
+                            .px(px(6.0))
+                            .flex()
+                            .items_center()
+                            .rounded(px(4.0))
+                            .bg(rgb(crate::theme::mix(
+                                crate::theme::SUNLIGHT,
+                                palette.background,
+                                0.4,
+                            )))
+                            .text_size(px(10.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(palette.foreground))
+                            .child("1b"),
+                    )
                     .when(draft.to.is_empty(), |element| {
                         element.child(chip("Add a recipient"))
                     })
@@ -374,12 +403,14 @@ impl Shell {
                         element.child(muted_text(notice))
                     })
                     .child(div().flex_1())
-                    .child(if can_save {
-                        ghost_button("compose-save-draft", "Save draft").on_click(
+                    .child(match save_blocked {
+                        None => ghost_button("compose-save-draft", "Save draft").on_click(
                             context.listener(|app, _, _, context| app.compose_save_draft(context)),
-                        )
-                    } else {
-                        disabled(ghost_button("compose-save-draft", "Save draft"))
+                        ),
+                        Some(reason) => disabled_because(
+                            ghost_button("compose-save-draft", "Save draft"),
+                            reason,
+                        ),
                     })
                     .child(
                         ghost_button(
@@ -394,15 +425,52 @@ impl Shell {
                             app.request_discard(window, context)
                         })),
                     )
-                    .child(if can_send {
-                        send.on_click(
+                    .child(match send_blocked {
+                        None => send.on_click(
                             context.listener(|app, _, _, context| app.compose_send(context)),
-                        )
-                    } else {
-                        disabled(send)
+                        ),
+                        Some(reason) => disabled_because(send, reason),
                     }),
-            )
+            );
+
+        div()
+            .id("compose")
+            .occlude()
+            .on_scroll(|_, _, context| context.stop_propagation())
+            .on_mouse_down(MouseButton::Left, |_, _, context| {
+                context.stop_propagation()
+            })
+            .absolute()
+            .inset_0()
+            // The header band stays clear: the shell draws the drag strip and window controls there.
+            .pt(px(HEADER_HEIGHT + 8.0))
+            .px(px(12.0))
+            .pb(px(12.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(crate::theme::scrim())
+            .child(dialog)
             .into_any_element()
+    }
+}
+
+/// Why a compose action is off, for its tooltip: the build, a send in flight, an account that
+/// cannot send, then the action's own `(ready, reason)`.
+fn blocked_reason(
+    (enabled, idle, sender_ready): (bool, bool, bool),
+    (ready, reason): (bool, &'static str),
+) -> Option<&'static str> {
+    if !enabled {
+        Some("Sending and saving drafts are turned off in this build")
+    } else if !idle {
+        Some("A send is already in progress")
+    } else if !sender_ready {
+        Some("This account has no Gmail send access")
+    } else if !ready {
+        Some(reason)
+    } else {
+        None
     }
 }
 
@@ -588,5 +656,36 @@ impl Shell {
             compose.notice = Some("Discard this draft? Press Discard (or Esc) again.".into());
         }
         context.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::blocked_reason;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn a_blocked_compose_action_always_says_why() {
+        let ready = (true, "Add a valid recipient first");
+        assert_eq!(blocked_reason((true, true, true), ready), None);
+        assert!(
+            blocked_reason((false, true, true), ready)
+                .unwrap()
+                .contains("turned off")
+        );
+        assert!(
+            blocked_reason((true, false, true), ready)
+                .unwrap()
+                .contains("in progress")
+        );
+        assert!(
+            blocked_reason((true, true, false), ready)
+                .unwrap()
+                .contains("send access")
+        );
+        assert_eq!(
+            blocked_reason((true, true, true), (false, "Add a valid recipient first")),
+            Some("Add a valid recipient first")
+        );
     }
 }

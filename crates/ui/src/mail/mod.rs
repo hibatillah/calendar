@@ -3,7 +3,7 @@
 //! latest snapshot plus bodies loaded on demand through the service) or the demo's sample inbox.
 
 use crate::service::{Handle, MailAccountState, Snapshot};
-use brief_mail::{ComposeDraft, Folder, MessageBody, MessageSummary, Scope, matches_query};
+use brief_mail::{ComposeDraft, MessageBody, MessageSummary, Scope, matches_query};
 use chrono::{DateTime, Utc};
 use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::{prelude::*, *};
@@ -195,6 +195,12 @@ pub struct MailState {
     pub scope: Scope,
     pub search: Entity<InputState>,
     pub selected: Option<String>,
+    /// The All | Unread tabs above the list.
+    pub unread_only: bool,
+    /// The search bar replaces the list header (Search in the sidebar, or `/`).
+    pub search_open: bool,
+    /// The reader's More menu is open.
+    pub more_open: bool,
     pub body: Option<BodyState>,
     pub accounts: Vec<MailAccount>,
     pub compose: Option<Compose>,
@@ -219,6 +225,9 @@ impl MailState {
             scope: Scope::AllInboxes,
             search,
             selected: None,
+            unread_only: false,
+            search_open: false,
+            more_open: false,
             body: None,
             accounts: Vec::new(),
             compose: None,
@@ -362,11 +371,16 @@ impl MailState {
             .filter(|message| self.account_has_mail(&message.account_id))
     }
 
-    /// Unread Inbox messages across accounts: the dot on the Mail tab.
-    pub fn unread_total(&self) -> usize {
-        self.live()
-            .filter(|message| message.folder == Folder::Inbox && message.unread)
-            .count()
+    /// The distinct user labels on the cached messages, sorted; the sidebar's Labels section.
+    pub fn labels(&self) -> Vec<String> {
+        let mut labels: Vec<String> = self
+            .live()
+            .flat_map(|message| message.labels.iter().cloned())
+            .collect();
+        labels.sort();
+        labels.dedup();
+
+        labels
     }
 
     pub fn unread_in(&self, scope: &Scope) -> usize {
@@ -380,6 +394,7 @@ impl MailState {
         let mut rows: Vec<&MessageSummary> = self
             .live()
             .filter(|message| self.scope.includes(message))
+            .filter(|message| !self.unread_only || message.unread)
             .filter(|message| query.trim().is_empty() || matches_query(message, query))
             .collect();
         rows.sort_by_key(|message| std::cmp::Reverse(message.received_at));
@@ -450,6 +465,18 @@ impl MailState {
     pub fn deselect(&mut self) {
         self.selected = None;
         self.body = None;
+        self.more_open = false;
+    }
+
+    /// The open message's place in the visible list and the list's length: "3 of 10".
+    pub fn position(&self, query: &str) -> (Option<usize>, usize) {
+        let rows = self.visible(query);
+        let place = self
+            .selected
+            .as_ref()
+            .and_then(|key| rows.iter().position(|message| &message.message_key == key));
+
+        (place.map(|index| index + 1), rows.len())
     }
 
     /// Moves the selection by `step` rows in the visible list (j and k).

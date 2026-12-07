@@ -37,6 +37,8 @@ brief-google = { workspace = true, features = ["test-support"] }
 brief-sync = { workspace = true, features = ["test-support"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
+# Already in the tree through GPUI; used for the flyout's window handle.
+raw-window-handle = "0.6"
 windows = { version = "0.61", features = [
   "Win32_Foundation",
   "Win32_Graphics_Gdi",

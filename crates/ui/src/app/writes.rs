@@ -54,11 +54,16 @@ impl Shell {
             .as_ref()
             .filter(|editor| editor.create && editor.in_flight.is_none())
             .map(|editor| &editor.base);
-        if self.writes.is_empty() && preview.is_none() && draft.is_none() {
+        if self.writes.is_empty()
+            && preview.is_none()
+            && draft.is_none()
+            && self.pending_calendar_colors.is_empty()
+        {
             return Cow::Borrowed(&self.snapshot.events);
         }
 
         let mut events = self.snapshot.events.clone();
+        self.recolor_for_pending(&mut events);
         for write in &self.writes {
             events.retain(|event| event.event_id != write.event_key);
             events.extend(write.placement.clone());
@@ -102,6 +107,16 @@ impl Shell {
     pub(super) fn submit(
         &mut self,
         action: Action,
+        context: &mut Context<Self>,
+    ) -> Result<String, String> {
+        self.submit_with_reminders(action, None, context)
+    }
+
+    /// [`Shell::submit`] with the reminders to send along (`None` leaves them as they are).
+    pub(super) fn submit_with_reminders(
+        &mut self,
+        action: Action,
+        reminders: Option<brief_model::EventReminders>,
         context: &mut Context<Self>,
     ) -> Result<String, String> {
         let (event, is_create) = match &action {
@@ -205,12 +220,16 @@ impl Shell {
             } => *expected_revision,
             Change::Create(_) => 0,
         };
-        self.handle.write(WriteRequest {
+        let request = WriteRequest {
             account_id,
             calendar_id,
             operation_id: operation_id.clone(),
             change,
-        });
+        };
+        match reminders {
+            Some(reminders) => self.handle.write_with_reminders(request, Some(reminders)),
+            None => self.handle.write(request),
+        }
         self.writes.push(InFlight {
             operation_id: operation_id.clone(),
             event_key,
@@ -332,6 +351,11 @@ impl Shell {
 
     fn describe(&self, event: &CalendarEvent) -> String {
         let start = event.start.with_timezone(&self.timezone);
-        format!("{}, {}", event.title, start.format("%a %b %-d %H:%M"))
+        format!(
+            "{}, {} {}",
+            event.title,
+            start.format("%a %b %-d"),
+            self.preferences.clock.time(&start)
+        )
     }
 }

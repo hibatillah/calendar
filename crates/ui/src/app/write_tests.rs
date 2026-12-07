@@ -12,7 +12,11 @@ use brief_sync::{OperationKind, WriteError, Written};
 use core::prelude::v1::test;
 use writes::Action;
 
-fn snapshot(events: &[CalendarEvent], writable: bool, pending: Vec<PendingWrite>) -> Snapshot {
+pub(super) fn snapshot(
+    events: &[CalendarEvent],
+    writable: bool,
+    pending: Vec<PendingWrite>,
+) -> Snapshot {
     Snapshot {
         configured: true,
         accounts: vec![AccountView {
@@ -43,7 +47,7 @@ fn snapshot(events: &[CalendarEvent], writable: bool, pending: Vec<PendingWrite>
     }
 }
 
-fn send(model: &Entity<Model>, context: &mut VisualTestContext, update: Update) {
+pub(super) fn send(model: &Entity<Model>, context: &mut VisualTestContext, update: Update) {
     model.update(context, |model, context| {
         model.apply(update);
         context.notify();
@@ -57,7 +61,7 @@ fn result(operation_id: &str, outcome: Result<Written, WriteError>) -> Update {
     })
 }
 
-fn world(
+pub(super) fn world(
     context: &mut TestAppContext,
     writable: bool,
 ) -> (
@@ -247,8 +251,8 @@ fn dragging_moves_by_snapped_minutes_and_a_plain_click_only_opens_details(
             point(px(100.0), px(100.0)),
             context,
         );
-        // 24 px is half an hour at 48 px per hour.
-        app.move_gesture(point(px(100.0), px(124.0)), window, context);
+        // 22 px is exactly half an hour at the week view's 44 px per hour.
+        app.move_gesture(point(px(100.0), px(122.0)), window, context);
         assert_eq!(app.events()[0].start, moved(&event).start);
         app.finish_gesture(window, context);
         assert_eq!(app.writes.len(), 1);
@@ -256,6 +260,75 @@ fn dragging_moves_by_snapped_minutes_and_a_plain_click_only_opens_details(
             app.writes[0].placement.as_ref().unwrap().start,
             moved(&event).start
         );
+    });
+}
+
+#[gpui::test]
+fn drag_distance_maps_to_minutes_by_the_hour_height_of_the_view(context: &mut TestAppContext) {
+    let (_, app, event, context) = world(context, true);
+    app.update_in(context, |app, window, context| {
+        // Half an hour is half the view's hour height: 22 px in the week, 26 px in the day view.
+        for (view, half_hour) in [
+            (GridView::Week, crate::theme::HOUR_HEIGHT / 2.0),
+            (GridView::Day, crate::theme::DAY_HOUR_HEIGHT / 2.0),
+        ] {
+            app.view = view;
+            app.begin_gesture(
+                GestureKind::Move,
+                event.clone(),
+                point(px(100.0), px(100.0)),
+                context,
+            );
+            app.move_gesture(point(px(100.0), px(100.0 + half_hour)), window, context);
+            let preview = app.gesture.as_ref().unwrap().preview.clone().unwrap();
+            assert_eq!(preview.start, moved(&event).start, "{view:?}");
+            app.gesture = None;
+        }
+    });
+}
+
+#[gpui::test]
+fn a_press_on_an_empty_day_starts_a_draft_at_the_snapped_time_of_that_column(
+    context: &mut TestAppContext,
+) {
+    let (_, app, _, context) = world(context, true);
+    context.draw(
+        point(px(0.0), px(0.0)),
+        size(px(1050.0), px(680.0)),
+        |_, _| app.clone().into_any_element(),
+    );
+    app.update_in(context, |app, window, context| {
+        let bounds = app.scroll.bounds();
+        let day_width = app.day_width(window);
+        // The second column, 10:35 (snaps to 10:30), measured from the live scroll position.
+        let content_y = (10.0 * 60.0 + 35.0) * crate::theme::HOUR_HEIGHT / 60.0;
+        let position = point(
+            bounds.origin.x + px(GUTTER + 1.5 * day_width),
+            bounds.origin.y + app.scroll.offset().y + px(content_y),
+        );
+        app.begin_create(position, window, context);
+        let draft = &app.gesture.as_ref().expect("a create gesture").event;
+        let expected = event_at(app, app.date + Duration::days(1), 630);
+        assert_eq!(draft.start, expected.start);
+        assert_eq!(draft.end, expected.start + Duration::hours(1));
+    });
+}
+
+#[gpui::test]
+fn changing_view_keeps_the_same_time_at_the_top_of_the_grid(context: &mut TestAppContext) {
+    let (_, app, _, context) = world(context, true);
+    app.update(context, |app, context| {
+        let ten = 10.0 * crate::theme::HOUR_HEIGHT;
+        app.scroll.set_offset(point(px(0.0), px(-ten)));
+        app.set_view(GridView::Day, context);
+        let day = f32::from(app.scroll.offset().y);
+        assert!(
+            (day + 10.0 * crate::theme::DAY_HOUR_HEIGHT).abs() < 0.01,
+            "{day}"
+        );
+        app.set_view(GridView::Week, context);
+        let week = f32::from(app.scroll.offset().y);
+        assert!((week + ten).abs() < 0.01, "{week}");
     });
 }
 
@@ -269,7 +342,8 @@ fn resizing_changes_only_the_end(context: &mut TestAppContext) {
             point(px(100.0), px(100.0)),
             context,
         );
-        app.move_gesture(point(px(100.0), px(148.0)), window, context);
+        // 44 px is exactly one hour.
+        app.move_gesture(point(px(100.0), px(144.0)), window, context);
         app.finish_gesture(window, context);
         let placement = app.writes[0].placement.clone().unwrap();
         assert_eq!(placement.start, event.start);
@@ -353,4 +427,545 @@ fn stale_write_shows_the_newer_version(context: &mut TestAppContext) {
         assert_eq!(app.selected.as_ref(), Some(&newer));
         assert!(app.notices()[0].contains("Renamed elsewhere"));
     });
+}
+
+#[gpui::test]
+fn the_event_menu_opens_on_right_click_and_duplicates_into_an_unsaved_editor(
+    context: &mut TestAppContext,
+) {
+    let (_feed, app, event, context) = world(context, true);
+    let draw = |app: &Entity<Shell>, context: &mut VisualTestContext| {
+        context.draw(
+            point(px(0.0), px(0.0)),
+            size(px(1050.0), px(680.0)),
+            |_, _| app.clone().into_any_element(),
+        );
+    };
+    draw(&app, context);
+    // The first column at 9:15, measured from where the grid actually starts and is scrolled to
+    // (the test window is taller than a day, so the 6 AM offset may be clamped).
+    let (grid_top, scrolled) = app.read_with(context, |app, _| {
+        (
+            f32::from(app.scroll.bounds().origin.y),
+            f32::from(app.scroll.offset().y),
+        )
+    });
+    let position = point(
+        px(crate::theme::SIDEBAR_CALENDAR_WIDTH + 1.0 + GUTTER + 30.0),
+        px(grid_top + scrolled + 9.25 * HOUR),
+    );
+    context.simulate_event(MouseDownEvent {
+        button: MouseButton::Right,
+        position,
+        modifiers: Modifiers::default(),
+        click_count: 1,
+        first_mouse: false,
+    });
+    app.read_with(context, |app, _| {
+        let menu = app.event_menu.as_ref().expect("the menu is open");
+        assert_eq!(menu.event.event_id, event.event_id);
+        assert!(app.gesture.is_none(), "a right click never starts a drag");
+    });
+    draw(&app, context);
+    context.simulate_keystrokes("escape");
+    app.read_with(context, |app, _| assert!(app.event_menu.is_none()));
+
+    app.update(context, |app, context| {
+        app.open_event_menu(event.clone(), position, context)
+    });
+    draw(&app, context);
+    context.simulate_keystrokes("ctrl-d");
+    app.read_with(context, |app, _| {
+        assert!(app.event_menu.is_none());
+        let editor = app.editor.as_ref().expect("the copy opens in the editor");
+        assert!(editor.create);
+        assert_ne!(editor.base.event_id, event.event_id);
+        assert_eq!(
+            (editor.base.start, editor.base.end),
+            (event.start, event.end)
+        );
+        assert!(app.writes.is_empty(), "nothing is written before Save");
+    });
+}
+
+#[gpui::test]
+fn the_event_menu_delete_key_needs_a_writable_calendar(context: &mut TestAppContext) {
+    let (_feed, app, event, context) = world(context, false);
+    app.update(context, |app, context| {
+        app.open_event_menu(event.clone(), point(px(400.0), px(300.0)), context)
+    });
+    context.draw(
+        point(px(0.0), px(0.0)),
+        size(px(1050.0), px(680.0)),
+        |_, _| app.clone().into_any_element(),
+    );
+    context.simulate_keystrokes("delete");
+    app.read_with(context, |app, _| {
+        assert!(app.event_menu.is_none());
+        assert!(app.writes.is_empty(), "a read-only event is never deleted");
+        assert_eq!(app.events().len(), 1);
+    });
+}
+
+fn with_extras(mut snapshot: Snapshot, can_edit_colors: bool) -> Snapshot {
+    use crate::service::snapshot::{AccountExtras, SnapshotExtras};
+
+    let mut extras = SnapshotExtras::default();
+    extras.account_extras.insert(
+        "account".into(),
+        AccountExtras {
+            default_calendar_key: Some("account/work".into()),
+            can_edit_calendar_colors: can_edit_colors,
+        },
+    );
+    snapshot.extras = Box::new(extras);
+    snapshot
+}
+
+fn color_result(operation_id: &str, outcome: Result<u32, WriteError>) -> Update {
+    Update::CalendarColor(crate::service::CalendarColorResult {
+        operation_id: operation_id.into(),
+        account_id: "account".into(),
+        calendar_id: "work".into(),
+        outcome,
+    })
+}
+
+#[gpui::test]
+fn a_chosen_calendar_colour_shows_at_once_and_is_dropped_when_google_refuses(
+    context: &mut TestAppContext,
+) {
+    let (feed, app, event, context) = world(context, true);
+    send(
+        &feed,
+        context,
+        Update::Snapshot(with_extras(
+            snapshot(std::slice::from_ref(&event), true, Vec::new()),
+            true,
+        )),
+    );
+    app.update(context, |app, context| {
+        app.choose_calendar_color("account/work", 0xdc2127, context)
+    });
+    let operation_id = app.read_with(context, |app, _| {
+        assert_eq!(app.calendar_color_override("account/work"), Some(0xdc2127));
+        assert_eq!(app.events()[0].color, 0xdc2127, "the grid follows at once");
+        app.pending_calendar_colors[0].operation_id.clone()
+    });
+
+    send(
+        &feed,
+        context,
+        color_result(&operation_id, Err(WriteError::ReadOnly)),
+    );
+    app.read_with(context, |app, _| {
+        assert!(app.pending_calendar_colors.is_empty());
+        assert_eq!(app.events()[0].color, 0x8c9ef8, "rolled back");
+        assert!(app.write_notice.is_some());
+    });
+}
+
+#[gpui::test]
+fn an_unconfirmed_calendar_colour_stays_shown_and_can_be_retried(context: &mut TestAppContext) {
+    let (feed, app, event, context) = world(context, true);
+    send(
+        &feed,
+        context,
+        Update::Snapshot(with_extras(
+            snapshot(std::slice::from_ref(&event), true, Vec::new()),
+            true,
+        )),
+    );
+    app.update(context, |app, context| {
+        app.choose_calendar_color("account/work", 0x5484ed, context)
+    });
+    let first = app.read_with(context, |app, _| {
+        app.pending_calendar_colors[0].operation_id.clone()
+    });
+    send(
+        &feed,
+        context,
+        color_result(&first, Err(WriteError::Unknown)),
+    );
+    app.read_with(context, |app, _| {
+        assert!(app.pending_calendar_colors[0].unknown);
+        assert_eq!(app.calendar_color_override("account/work"), Some(0x5484ed));
+    });
+
+    app.update(context, |app, context| {
+        app.retry_calendar_color("account/work", context)
+    });
+    let second = app.read_with(context, |app, _| {
+        assert_eq!(app.pending_calendar_colors.len(), 1);
+        assert!(!app.pending_calendar_colors[0].unknown);
+        app.pending_calendar_colors[0].operation_id.clone()
+    });
+    assert_ne!(first, second);
+    send(&feed, context, color_result(&second, Ok(0x5484ed)));
+    app.read_with(context, |app, _| {
+        assert!(app.pending_calendar_colors.is_empty())
+    });
+}
+
+#[gpui::test]
+fn a_calendar_colour_needs_the_wider_grant(context: &mut TestAppContext) {
+    let (feed, app, event, context) = world(context, true);
+    send(
+        &feed,
+        context,
+        Update::Snapshot(with_extras(
+            snapshot(std::slice::from_ref(&event), true, Vec::new()),
+            false,
+        )),
+    );
+    app.update(context, |app, context| {
+        app.choose_calendar_color("account/work", 0x5484ed, context)
+    });
+    app.read_with(context, |app, _| {
+        assert!(app.pending_calendar_colors.is_empty())
+    });
+}
+
+#[gpui::test]
+fn an_event_colour_is_placed_at_once_and_restored_when_the_write_fails(
+    context: &mut TestAppContext,
+) {
+    let (feed, app, event, context) = world(context, true);
+    app.update(context, |app, context| {
+        app.choose_event_color(&event, Some("11"), context)
+    });
+    let operation_id = app.read_with(context, |app, _| {
+        assert_eq!(app.events()[0].color, 0xdc2127);
+        assert!(app.is_saving(&event.event_id));
+        app.writes[0].operation_id.clone()
+    });
+
+    send(
+        &feed,
+        context,
+        result(&operation_id, Err(WriteError::ReadOnly)),
+    );
+    app.read_with(context, |app, _| {
+        assert!(app.writes.is_empty());
+        assert_eq!(app.events()[0].color, event.color);
+        assert!(!app.notices().is_empty());
+    });
+}
+
+#[gpui::test]
+fn the_event_menu_marks_nothing_on_a_read_only_calendar(context: &mut TestAppContext) {
+    let (_feed, app, event, context) = world(context, false);
+    app.update(context, |app, context| {
+        app.choose_event_color(&event, Some("3"), context)
+    });
+    app.read_with(context, |app, _| assert!(app.writes.is_empty()));
+}
+
+fn recurring_world(
+    context: &mut TestAppContext,
+) -> (
+    Entity<Model>,
+    Entity<Shell>,
+    CalendarEvent,
+    &mut VisualTestContext,
+) {
+    let (feed, app, event, context) = world(context, true);
+    let mut with_series = snapshot(std::slice::from_ref(&event), true, Vec::new());
+    with_series.recurring = std::iter::once(event.event_id.clone()).collect();
+    send(&feed, context, Update::Snapshot(with_series));
+
+    (feed, app, event, context)
+}
+
+#[gpui::test]
+fn deleting_an_occurrence_of_a_repeating_event_asks_first_and_cancel_writes_nothing(
+    context: &mut TestAppContext,
+) {
+    let (_feed, app, event, context) = recurring_world(context);
+    app.update(context, |app, context| {
+        app.request_delete(event.clone(), context)
+    });
+    app.read_with(context, |app, _| {
+        assert!(app.delete_confirm.is_some() && app.writes.is_empty());
+        assert!(app.modal_open());
+    });
+    context.draw(
+        point(px(0.0), px(0.0)),
+        size(px(1050.0), px(680.0)),
+        |_, _| app.clone().into_any_element(),
+    );
+    assert!(context.debug_bounds("delete-confirm").is_some());
+
+    context.simulate_keystrokes("escape");
+    app.read_with(context, |app, _| {
+        assert!(app.delete_confirm.is_none() && app.writes.is_empty());
+    });
+}
+
+#[gpui::test]
+fn confirming_deletes_the_occurrence_and_a_single_event_is_deleted_at_once(
+    context: &mut TestAppContext,
+) {
+    let (_feed, app, event, context) = recurring_world(context);
+    app.update(context, |app, context| {
+        app.request_delete(event.clone(), context);
+        app.delete_confirm = None;
+        app.delete_event(event.clone(), context);
+    });
+    app.read_with(context, |app, _| {
+        assert_eq!(app.writes.len(), 1);
+        assert!(
+            app.writes[0].placement.is_none(),
+            "a delete hides the event"
+        );
+    });
+
+    let (_feed, app, event, context) = world(context, true);
+    app.update(context, |app, context| {
+        app.request_delete(event.clone(), context)
+    });
+    app.read_with(context, |app, _| {
+        assert!(app.delete_confirm.is_none());
+        assert_eq!(app.writes.len(), 1);
+    });
+}
+
+#[gpui::test]
+fn a_read_only_event_says_so_in_a_banner_and_offers_no_edit(context: &mut TestAppContext) {
+    let (_feed, app, event, context) = world(context, false);
+    app.update(context, |app, context| {
+        app.selected = Some(event.clone());
+        context.notify();
+    });
+    context.draw(
+        point(px(0.0), px(0.0)),
+        size(px(1050.0), px(680.0)),
+        |_, _| app.clone().into_any_element(),
+    );
+    assert!(context.debug_bounds("event-read-only").is_some());
+    assert!(context.debug_bounds("delete-event").is_none());
+}
+
+#[gpui::test]
+fn a_failed_save_shows_the_reason_in_an_error_banner_inside_the_form(context: &mut TestAppContext) {
+    let (_feed, app, event, context) = world(context, true);
+    app.update_in(context, |app, window, context| {
+        app.selected = Some(event.clone());
+        app.open_editor(event.clone(), false, window, context);
+        if let Some(editor) = &mut app.editor {
+            editor.status = Some("Google did not accept the change.".into());
+        }
+        context.notify();
+    });
+    context.draw(
+        point(px(0.0), px(0.0)),
+        size(px(1050.0), px(680.0)),
+        |_, _| app.clone().into_any_element(),
+    );
+    assert!(context.debug_bounds("editor-error").is_some());
+}
+
+pub(super) fn draw_1050(app: &Entity<Shell>, context: &mut VisualTestContext) {
+    context.draw(
+        point(px(0.0), px(0.0)),
+        size(px(1050.0), px(680.0)),
+        |_, _| app.clone().into_any_element(),
+    );
+}
+
+#[gpui::test]
+fn the_form_lists_reminders_follows_defaults_until_changed_and_adds_and_removes(
+    context: &mut TestAppContext,
+) {
+    use brief_model::{EventReminders, ReminderMethod, ReminderOverride};
+
+    let (feed, app, event, context) = world(context, true);
+    let mut shown = with_extras(
+        snapshot(std::slice::from_ref(&event), true, Vec::new()),
+        true,
+    );
+    shown.extras.calendar_default_reminders.insert(
+        "account/work".into(),
+        vec![
+            ReminderOverride {
+                method: ReminderMethod::Popup,
+                minutes_before_start: 30,
+            },
+            ReminderOverride {
+                method: ReminderMethod::Email,
+                minutes_before_start: 60,
+            },
+        ],
+    );
+    send(&feed, context, Update::Snapshot(shown));
+    app.update_in(context, |app, window, context| {
+        app.open_editor(event.clone(), false, window, context)
+    });
+    draw_1050(&app, context);
+    assert!(context.debug_bounds("reminder-30").is_some());
+    assert!(context.debug_bounds("reminders-follow-defaults").is_some());
+    app.read_with(context, |app, _| {
+        let editor = app.editor.as_ref().unwrap();
+        // Untouched: nothing is sent, so the event keeps following the calendar.
+        assert_eq!(
+            app.reminders_to_send(&editor.reminders, &editor.base, false, "account/work"),
+            Ok(None)
+        );
+    });
+
+    app.update(context, |app, context| app.add_form_reminder(5, context));
+    draw_1050(&app, context);
+    assert!(context.debug_bounds("reminder-5").is_some());
+    assert!(context.debug_bounds("reminders-follow-defaults").is_none());
+    app.read_with(context, |app, _| {
+        let editor = app.editor.as_ref().unwrap();
+        assert_eq!(editor.reminders.own, Some(vec![30, 5]));
+        // Switching to its own list keeps the default email reminder.
+        let sent = app
+            .reminders_to_send(&editor.reminders, &editor.base, false, "account/work")
+            .unwrap();
+        let Some(EventReminders::Custom(list)) = sent else {
+            panic!("an own list is sent");
+        };
+        assert!(
+            list.iter()
+                .any(|r| r.method == ReminderMethod::Email && r.minutes_before_start == 60)
+        );
+        assert_eq!(
+            list.iter()
+                .filter(|r| r.method == ReminderMethod::Popup)
+                .count(),
+            2
+        );
+    });
+
+    app.update(context, |app, context| {
+        app.remove_form_reminder(30, context);
+        app.remove_form_reminder(5, context);
+    });
+    draw_1050(&app, context);
+    app.read_with(context, |app, _| {
+        assert_eq!(app.editor.as_ref().unwrap().reminders.own, Some(Vec::new()));
+    });
+}
+
+#[gpui::test]
+fn at_most_five_reminders_and_the_menu_adds_a_preset(context: &mut TestAppContext) {
+    let (_feed, app, event, context) = world(context, true);
+    app.update_in(context, |app, window, context| {
+        app.open_editor(event.clone(), true, window, context)
+    });
+    draw_1050(&app, context);
+    let add = context.debug_bounds("reminder-add").expect("Add reminder");
+    context.simulate_click(add.center(), Modifiers::default());
+    draw_1050(&app, context);
+    assert!(context.debug_bounds("reminder-menu").is_some());
+
+    app.update(context, |app, context| {
+        for minutes in [0, 5, 30, 60, 1440] {
+            app.add_form_reminder(minutes, context);
+        }
+        app.add_form_reminder(15, context);
+    });
+    app.read_with(context, |app, _| {
+        let reminders = &app.editor.as_ref().unwrap().reminders;
+        assert!(reminders.error.is_some(), "a sixth reminder is refused");
+        assert!(reminders.own.as_ref().is_some_and(|own| own.len() <= 5));
+    });
+}
+
+#[gpui::test]
+fn a_drag_shows_its_tooltip_and_a_moved_event_leaves_a_dashed_ghost(context: &mut TestAppContext) {
+    let (_, app, event, context) = world(context, true);
+    app.update_in(context, |app, window, context| {
+        app.begin_gesture(
+            GestureKind::Move,
+            event.clone(),
+            point(px(100.0), px(100.0)),
+            context,
+        );
+        app.move_gesture(point(px(100.0), px(122.0)), window, context);
+    });
+    draw_1050(&app, context);
+    assert!(context.debug_bounds("drag-tooltip").is_some());
+    assert!(context.debug_bounds("drag-ghost").is_some());
+
+    // Resizing has a tooltip but no ghost.
+    app.update_in(context, |app, window, context| {
+        app.gesture = None;
+        app.begin_gesture(
+            GestureKind::Resize,
+            event.clone(),
+            point(px(100.0), px(100.0)),
+            context,
+        );
+        app.move_gesture(point(px(100.0), px(122.0)), window, context);
+    });
+    draw_1050(&app, context);
+    assert!(context.debug_bounds("drag-tooltip").is_some());
+    assert!(context.debug_bounds("drag-ghost").is_none());
+}
+
+#[gpui::test]
+fn the_pointer_highlights_the_half_hour_slot_under_it_and_not_the_gutter(
+    context: &mut TestAppContext,
+) {
+    let (_, app, _event, context) = world(context, true);
+    draw_1050(&app, context);
+    let (bounds, gutter) =
+        app.read_with(context, |app, _| (app.scroll.bounds(), app.gutter_width()));
+
+    context.simulate_mouse_move(
+        point(
+            bounds.origin.x + px(gutter + 80.0),
+            bounds.origin.y + px(40.0),
+        ),
+        None,
+        Modifiers::default(),
+    );
+    app.read_with(context, |app, _| assert!(app.hover_slot.is_some()));
+    draw_1050(&app, context);
+    assert!(context.debug_bounds("hover-slot").is_some());
+
+    context.simulate_mouse_move(
+        point(bounds.origin.x + px(10.0), bounds.origin.y + px(40.0)),
+        None,
+        Modifiers::default(),
+    );
+    app.read_with(context, |app, _| assert!(app.hover_slot.is_none()));
+}
+
+#[gpui::test]
+fn several_events_are_selected_with_ctrl_and_duplicated_or_deleted_together(
+    context: &mut TestAppContext,
+) {
+    let (_, app, event, context) = world(context, true);
+    app.update(context, |app, context| {
+        app.toggle_multi_selection(&event.event_id, context)
+    });
+    draw_1050(&app, context);
+    assert!(context.debug_bounds("selection-bar").is_some());
+
+    app.update(context, |app, context| app.duplicate_selection(context));
+    app.read_with(context, |app, _| {
+        assert_eq!(app.writes.len(), 1, "one copy is queued");
+        assert!(app.multi_selected.is_empty());
+        assert_eq!(app.events().len(), 2);
+    });
+
+    app.update(context, |app, context| {
+        app.toggle_multi_selection(&event.event_id, context);
+        app.delete_selection(context);
+    });
+    app.read_with(context, |app, _| {
+        assert_eq!(app.writes.len(), 2);
+        assert!(app.writes.iter().any(|write| write.placement.is_none()));
+    });
+
+    // Escape clears a selection without writing.
+    app.update(context, |app, context| {
+        app.toggle_multi_selection("account/work/other", context)
+    });
+    context.simulate_keystrokes("escape");
+    app.read_with(context, |app, _| assert!(app.multi_selected.is_empty()));
 }

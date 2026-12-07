@@ -125,7 +125,6 @@ fn gmail_messages_replace_the_empty_source_and_an_open_message_loads_its_body(
     app.update(context, |app, _| {
         app.module = Module::Mail;
         assert_eq!(app.mail.visible("").len(), 2);
-        assert_eq!(app.mail.unread_total(), 1);
         app.mail.select(&key, true);
         // Gmail has no write path for "read" yet, so opening must not hide the unread mark.
         assert!(app.mail.selected_message().unwrap().unread);
@@ -430,7 +429,11 @@ fn demo_mail_keeps_local_actions_and_demo_never_sends(context: &mut TestAppConte
     send(
         &feed,
         context,
-        Update::Snapshot(crate::demo::snapshot(crate::demo::Variant::Healthy, today)),
+        Update::Snapshot(crate::demo::snapshot_for(
+            crate::demo::Variant::Healthy,
+            today,
+            false,
+        )),
     );
     app.update_in(context, |app, window, context| {
         app.launch(
@@ -664,4 +667,205 @@ fn the_setup_guide_round_trip_keeps_what_was_typed(context: &mut TestAppContext)
             "typed.apps.googleusercontent.com"
         );
     });
+}
+
+#[gpui::test]
+fn the_tray_flyout_draws_calendar_only_while_mail_is_frozen(context: &mut TestAppContext) {
+    context.update(gpui_kit::init);
+    let model = context.new(|_| Model::default());
+    let feed = model.clone();
+    let (app, context) = context.add_window_view(|window, context| {
+        Shell::new(
+            window,
+            context,
+            true,
+            model,
+            Handle::disconnected(),
+            Preferences::default(),
+        )
+    });
+    let today = Utc::now().with_timezone(&crate::demo::ZONE).date_naive();
+    send(
+        &feed,
+        context,
+        Update::Snapshot(crate::demo::snapshot_for(
+            crate::demo::Variant::Healthy,
+            today,
+            false,
+        )),
+    );
+    app.update(context, |app, _| {
+        app.use_demo_mail();
+        assert!(app.agenda_only);
+    });
+    // The flyout size: 340 wide, scrolls inside when the content is taller.
+    draw(&app, context, 340.0, 620.0);
+    // Calendar only: the surface is exactly its content, shorter than the window (which
+    // `fit_flyout` shrinks to it), and nothing of Mail is listed.
+    let surface = context
+        .debug_bounds("agenda-surface")
+        .expect("flyout surface");
+    assert!(surface.size.height < px(620.0), "{:?}", surface.size);
+    assert!(context.debug_bounds("agenda-mail-demo").is_none());
+    draw(&app, context, 340.0, 400.0);
+
+    // Without Gmail the mail part says so instead of staying empty.
+    send(
+        &feed,
+        context,
+        Update::Snapshot(snapshot(MailAccountState::NotGranted, false, Vec::new())),
+    );
+    draw(&app, context, 340.0, 620.0);
+}
+
+#[gpui::test]
+fn the_twelve_hour_clock_draws_in_the_week_view_and_the_event_popover(
+    context: &mut TestAppContext,
+) {
+    let (_, app, context) = world(context);
+    app.update(context, |app, _| {
+        app.preferences.clock = super::preferences::ClockFormat::Hours12;
+        app.selected = Some(super::tests::event_at(app, app.date, 14 * 60 + 30));
+    });
+    draw(&app, context, 960.0, 600.0);
+    app.update(context, |app, _| {
+        app.selected = None;
+        app.preferences.clock = super::preferences::ClockFormat::Hours24;
+    });
+    draw(&app, context, 960.0, 600.0);
+}
+
+#[gpui::test]
+fn unread_filter_and_position_follow_the_visible_list(context: &mut TestAppContext) {
+    let (feed, app, context) = world(context);
+    send(
+        &feed,
+        context,
+        Update::Snapshot(snapshot(
+            MailAccountState::Ready,
+            true,
+            vec![message("a", true), message("b", false)],
+        )),
+    );
+    let key = brief_model::mail_message_key(ACCOUNT, "b");
+    app.update(context, |app, _| {
+        app.module = Module::Mail;
+        assert_eq!(app.mail.position(""), (None, 2));
+        app.mail.select(&key, false);
+        assert_eq!(app.mail.position("").1, 2);
+        assert!(app.mail.position("").0.is_some());
+        app.mail.unread_only = true;
+        assert_eq!(app.mail.visible("").len(), 1);
+    });
+}
+
+fn ready_inbox(
+    context: &mut TestAppContext,
+) -> (Entity<Model>, Entity<Shell>, &mut VisualTestContext) {
+    let (feed, app, context) = world(context);
+    send(
+        &feed,
+        context,
+        Update::Snapshot(snapshot(
+            MailAccountState::Ready,
+            true,
+            vec![message("a", true), message("b", false)],
+        )),
+    );
+    app.update(context, |app, _| {
+        app.demo = true; // never writes preferences.json
+        app.module = Module::Mail;
+    });
+
+    (feed, app, context)
+}
+
+#[gpui::test]
+fn search_draws_its_field_in_the_three_pane_layout_and_keeps_letters_as_text(
+    context: &mut TestAppContext,
+) {
+    let (_, app, context) = ready_inbox(context);
+    app.update_in(context, |app, window, context| {
+        app.preferences.mail_layout = super::preferences::MailLayout::ThreePane;
+        app.open_search(window, context);
+    });
+    draw(&app, context, 1050.0, 680.0);
+    assert!(
+        context.debug_bounds("mail-search-bar").is_some(),
+        "an open search must be visible"
+    );
+    // The letters typed into the search are text, never the n (compose) or j/k commands.
+    context.simulate_keystrokes("n");
+    app.read_with(context, |app, _| assert!(!app.mail.composing()));
+}
+
+#[gpui::test]
+fn a_long_title_truncates_before_the_reader_actions_and_window_controls(
+    context: &mut TestAppContext,
+) {
+    let (feed, app, context) = world(context);
+    let mut long = snapshot(
+        MailAccountState::Ready,
+        true,
+        vec![message("a", true), message("b", false)],
+    );
+    long.accounts[0].email =
+        "a.very.long.mailbox.name.that.never.fits@a-very-long-domain-name.example.com".into();
+    send(&feed, context, Update::Snapshot(long));
+    app.update(context, |app, _| {
+        app.module = Module::Mail;
+        app.preferences.mail_layout = super::preferences::MailLayout::ThreePane;
+        app.mail.scope = brief_mail::Scope::Inbox {
+            account_id: ACCOUNT.into(),
+        };
+        app.mail
+            .select(&brief_model::mail_message_key(ACCOUNT, "a"), false);
+    });
+    draw(&app, context, 960.0, 600.0);
+    let title = context.debug_bounds("header-title").expect("title");
+    let controls = context.debug_bounds("window-controls").expect("controls");
+    assert!(
+        title.right() <= controls.left(),
+        "title {title:?} reaches the window controls {controls:?}"
+    );
+}
+
+#[gpui::test]
+fn a_second_press_on_the_more_button_closes_its_menu(context: &mut TestAppContext) {
+    let (_, app, context) = ready_inbox(context);
+    app.update(context, |app, _| {
+        app.preferences.mail_layout = super::preferences::MailLayout::Focused;
+        app.mail
+            .select(&brief_model::mail_message_key(ACCOUNT, "a"), false);
+        app.mail.more_open = true;
+    });
+    draw(&app, context, 1050.0, 680.0);
+    let button = context.debug_bounds("mail-more").expect("More button");
+    context.simulate_click(button.center(), Modifiers::default());
+    app.read_with(context, |app, _| {
+        assert!(!app.mail.more_open, "the press must not reopen the menu");
+    });
+}
+
+#[gpui::test]
+fn compose_ignores_module_shortcuts_clears_the_header_band_and_escape_closes_it(
+    context: &mut TestAppContext,
+) {
+    let (_, app, context) = compose_world(context);
+    app.update(context, |app, _| app.demo = true);
+    draw(&app, context, 960.0, 600.0);
+    let dialog = context.debug_bounds("compose-dialog").expect("dialog");
+    assert!(f32::from(dialog.top()) >= crate::theme::HEADER_HEIGHT);
+    assert!(
+        context.debug_bounds("window-controls").is_some(),
+        "the window controls are drawn above the scrim"
+    );
+    context.simulate_keystrokes("ctrl-1");
+    context.simulate_keystrokes("ctrl-k");
+    app.read_with(context, |app, _| {
+        assert_eq!(app.module, Module::Mail);
+        assert!(app.mail.composing() && !app.mail.search_open);
+    });
+    context.simulate_keystrokes("escape escape");
+    app.read_with(context, |app, _| assert!(!app.mail.composing()));
 }

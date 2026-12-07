@@ -3,7 +3,9 @@
 //! Every interactive element stops the mouse press from reaching a drag region behind it, so a
 //! click on a button never starts a window move.
 
-use crate::theme::p;
+use crate::theme::{
+    CONTROL_HEIGHT, RADIUS_LG, RADIUS_MD, RADIUS_SM, RADIUS_XL, RADIUS_XS, SEGMENT_HEIGHT, p,
+};
 use gpui_kit::{prelude::*, *};
 
 pub fn icon(path: &'static str, size: f32, color: u32) -> Svg {
@@ -31,41 +33,212 @@ pub fn icon_button_tinted(
     color: u32,
 ) -> Stateful<Div> {
     interactive(id)
-        .size(px(30.0))
+        .size(px(CONTROL_HEIGHT))
         .flex_shrink_0()
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(8.0))
+        .rounded(px(RADIUS_MD))
         .hover(|style| style.bg(rgb(p().hover)))
-        .child(icon(path, 16.0, color))
+        .child(icon(path, 15.0, color))
+}
+
+/// The content of a tooltip: one short line on the primary surface, shortcut in mono.
+struct Tip(SharedString);
+
+impl Render for Tip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let palette = p();
+
+        let (label, keys) = tip_parts(&self.0);
+
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .h(px(CONTROL_HEIGHT))
+            .px(px(8.0))
+            .rounded(px(crate::theme::RADIUS_SEGMENT))
+            .bg(rgb(palette.primary))
+            .text_color(rgb(palette.on_primary))
+            .text_size(px(12.0))
+            .font_weight(FontWeight::MEDIUM)
+            .font_family(crate::fonts::SANS)
+            .child(label.to_owned())
+            .when_some(keys, |element, keys| {
+                element.child(
+                    div()
+                        .opacity(0.7)
+                        .font_family(crate::fonts::MONO)
+                        .text_size(px(10.5))
+                        .child(keys),
+                )
+            })
+    }
+}
+
+/// The 1 px drop under raised controls (secondary buttons, search fields, the chosen tab).
+pub fn raised_shadow() -> Vec<BoxShadow> {
+    vec![BoxShadow {
+        color: hsla(0.0, 0.0, 0.0, if p().dark { 0.3 } else { 0.05 }),
+        offset: point(px(0.0), px(1.0)),
+        blur_radius: px(2.0),
+        spread_radius: px(0.0),
+        inset: false,
+    }]
+}
+
+/// The 1 px border ring of a raised control drawn as a shadow, so it adds no layout width, plus
+/// the raised drop. Used by groups of buttons that share one outline.
+pub fn raised_ring_shadow() -> Vec<BoxShadow> {
+    let mut shadows = vec![BoxShadow {
+        color: rgb(p().border).into(),
+        offset: point(px(0.0), px(0.0)),
+        blur_radius: px(0.0),
+        spread_radius: px(1.0),
+        inset: false,
+    }];
+    shadows.extend(raised_shadow());
+
+    shadows
+}
+
+/// Section label in UPPERCASE: CALENDARS, INBOXES, LABELS, TODAY.
+pub fn micro_label(text: impl Into<SharedString>) -> Div {
+    div()
+        .text_size(px(10.5))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(rgb(p().muted))
+        .child(text.into().to_uppercase())
+}
+
+/// A tooltip text such as `Settings (Ctrl+,)` split into the label and the keys as the canvas
+/// draws them (`Ctrl ,`); a text without a trailing bracket has no keys.
+fn tip_parts(text: &str) -> (&str, Option<String>) {
+    match text
+        .strip_suffix(')')
+        .and_then(|rest| rest.rsplit_once(" ("))
+    {
+        Some((label, keys)) if !keys.is_empty() => (label, Some(keys.replace('+', " "))),
+        _ => (text, None),
+    }
+}
+
+/// A floating menu card: 5 px inside, radius 12, the overlay shadow.
+pub fn menu() -> Div {
+    let palette = p();
+
+    div()
+        .flex()
+        .flex_col()
+        .p(px(5.0))
+        .rounded(px(RADIUS_XL))
+        .bg(rgb(palette.popover))
+        .border_1()
+        .border_color(rgb(palette.border))
+        .shadow(overlay_shadow())
+        .text_size(px(13.0))
+        .text_color(rgb(palette.foreground))
+}
+
+/// One 30 px menu row: an optional 14 px check column, the label and a muted key at the right.
+/// `checked` is `None` for a menu without checks; the checked row is highlighted.
+pub fn menu_item(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    checked: Option<bool>,
+    key: Option<&'static str>,
+) -> Stateful<Div> {
+    let palette = p();
+
+    interactive(id)
+        .h(px(30.0))
+        .px(px(10.0))
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(9.0))
+        .rounded(px(RADIUS_MD))
+        .when(checked == Some(true), |element| {
+            element.bg(rgb(palette.menu_hover))
+        })
+        .hover(|style| style.bg(rgb(palette.menu_hover)))
+        .when_some(checked, |element, checked| {
+            element.child(div().w(px(14.0)).flex_shrink_0().when(checked, |element| {
+                element.child(icon("icons/check.svg", 14.0, palette.foreground))
+            }))
+        })
+        .child(div().flex_1().min_w_0().truncate().child(label.into()))
+        .when_some(key, |element, key| {
+            element.child(
+                div()
+                    .font_family(crate::fonts::MONO)
+                    .text_size(px(10.5))
+                    .text_color(rgb(palette.muted))
+                    .child(key),
+            )
+        })
+}
+
+/// The tooltip of an icon button, by id; empty for none.
+fn nav_label(id: &str) -> &'static str {
+    match id {
+        "previous" => "Previous",
+        "next" => "Next",
+        "new-event" => "New event",
+        "month-prev" => "Previous month",
+        "month-next" => "Next month",
+        "add-settings-account" => "Add Google account",
+        "close-editor" | "compose-close" | "mail-notice-dismiss" => "Close",
+        "agenda-open-icon" => "Open Brief",
+        "edit-event-icon" => "Edit event",
+        "calendar-help" => "Help",
+        "close-settings" => "Close",
+        _ => "",
+    }
+}
+
+fn tip_if<E: StatefulInteractiveElement>(element: E, text: &'static str) -> E {
+    if text.is_empty() {
+        element
+    } else {
+        tip(element, text)
+    }
+}
+
+/// Gives an icon-only control a tooltip (shown after the pointer rests on it) that names the
+/// action and, in brackets, its shortcut, for example `New message (C)`.
+pub fn tip<E: StatefulInteractiveElement>(element: E, text: impl Into<SharedString>) -> E {
+    let text = text.into();
+
+    element.tooltip(move |_, context| context.new(|_| Tip(text.clone())).into())
 }
 
 /// 28 px square icon button of the shell's top rows: `icon_size` is 14 for arrows, 16 for actions.
-pub fn nav_button(id: impl Into<ElementId>, path: &'static str, icon_size: f32) -> Stateful<Div> {
-    interactive(id)
-        .size(px(28.0))
+pub fn nav_button(id: &'static str, path: &'static str, icon_size: f32) -> Stateful<Div> {
+    tip_if(interactive(id), nav_label(id))
+        .size(px(CONTROL_HEIGHT))
         .flex_shrink_0()
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(8.0))
+        .rounded(px(RADIUS_MD))
         .hover(|style| style.bg(rgb(p().hover)))
         .child(icon(path, icon_size, p().muted))
 }
 
-/// Outlined button with an optional leading icon: 32 px, radius 10, semibold label.
+/// Outlined button with an optional leading icon: 28 px, radius 9, medium label.
 pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
     interactive(id)
-        .h(px(32.0))
+        .h(px(CONTROL_HEIGHT))
         .px(px(10.0))
         .flex()
         .items_center()
         .justify_center()
         .gap(px(6.0))
-        .rounded(px(10.0))
+        .rounded(px(RADIUS_LG))
         .border_1()
-        .border_color(rgb(p().input))
+        .border_color(rgb(p().border))
         .text_size(px(13.0))
         .font_weight(FontWeight::MEDIUM)
         .text_color(rgb(p().foreground))
@@ -73,15 +246,52 @@ pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> State
         .child(label.into())
 }
 
+/// Secondary button of the top toolbar: the surface fill with a 1 px border ring and the raised
+/// shadow, so it never blends into the row. 28 px.
+pub fn secondary_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
+    secondary_shell(interactive(id))
+        .px(px(10.0))
+        .child(label.into())
+}
+
+/// Like [`secondary_button`] with custom content, such as an icon before the label.
+pub fn secondary_button_with(id: impl Into<ElementId>, content: impl IntoElement) -> Stateful<Div> {
+    secondary_shell(interactive(id))
+        .gap(px(6.0))
+        .px(px(10.0))
+        .child(content)
+}
+
+fn secondary_shell(element: Stateful<Div>) -> Stateful<Div> {
+    let palette = p();
+
+    element
+        .h(px(CONTROL_HEIGHT))
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .gap(px(6.0))
+        .rounded(px(RADIUS_LG))
+        .border_1()
+        .border_color(rgb(palette.border))
+        .bg(rgb(palette.surface))
+        .shadow(raised_shadow())
+        .text_size(px(13.0))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(rgb(palette.foreground))
+        .hover(|style| style.bg(rgb(palette.hover)))
+}
+
 /// Text-only button without a border.
 pub fn ghost_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
     interactive(id)
-        .h(px(32.0))
+        .h(px(CONTROL_HEIGHT))
         .px(px(10.0))
         .flex()
         .items_center()
         .gap(px(6.0))
-        .rounded(px(10.0))
+        .rounded(px(RADIUS_LG))
         .text_size(px(13.0))
         .font_weight(FontWeight::MEDIUM)
         .text_color(rgb(p().muted))
@@ -96,17 +306,17 @@ pub fn primary_button(id: impl Into<ElementId>, label: impl Into<SharedString>) 
 /// Like [`primary_button`] with custom content, for an icon before the label or a trailing key.
 pub fn primary_button_with(id: impl Into<ElementId>, content: impl IntoElement) -> Stateful<Div> {
     interactive(id)
-        .h(px(32.0))
+        .h(px(CONTROL_HEIGHT))
         .px(px(10.0))
         .flex()
         .items_center()
         .justify_center()
         .gap(px(6.0))
-        .rounded(px(10.0))
-        .bg(rgb(p().accent))
+        .rounded(px(RADIUS_LG))
+        .bg(rgb(p().primary))
         .text_size(px(13.0))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(p().accent_foreground))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(rgb(p().on_primary))
         .hover(|style| style.opacity(0.9))
         .child(content)
 }
@@ -114,16 +324,16 @@ pub fn primary_button_with(id: impl Into<ElementId>, content: impl IntoElement) 
 /// Destructive action: red label on a 10 % red tint, a little stronger on hover.
 pub fn danger_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
     interactive(id)
-        .h(px(32.0))
+        .h(px(CONTROL_HEIGHT))
         .px(px(10.0))
         .flex()
         .items_center()
         .justify_center()
         .gap(px(6.0))
-        .rounded(px(10.0))
+        .rounded(px(RADIUS_LG))
         .bg(rgb(p().destructive).opacity(0.1))
         .text_size(px(13.0))
-        .font_weight(FontWeight::SEMIBOLD)
+        .font_weight(FontWeight::MEDIUM)
         .text_color(rgb(p().destructive))
         .hover(|style| style.bg(rgb(p().destructive).opacity(0.16)))
         .child(label.into())
@@ -131,14 +341,15 @@ pub fn danger_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -
 
 /// A button that cannot be pressed: muted with the arrow cursor. It must not set `hover` again
 /// (GPUI asserts one hover style per element); build it without a click handler.
-pub fn disabled(element: Stateful<Div>) -> Stateful<Div> {
-    // A transparent layer on top takes the pointer, so the control underneath shows no hover
-    // feedback and cannot be clicked.
-    element
-        .relative()
-        .opacity(0.4)
-        .cursor_default()
-        .child(div().absolute().inset_0().cursor_default().occlude())
+/// Like [`disabled`], and the layer on top explains why in a tooltip.
+pub fn disabled_because(element: Stateful<Div>, reason: &'static str) -> Stateful<Div> {
+    element.relative().opacity(0.4).cursor_default().child(
+        tip(div().id(reason), reason)
+            .absolute()
+            .inset_0()
+            .cursor_default()
+            .occlude(),
+    )
 }
 
 /// Checkbox state: `Mixed` is an account whose calendars are only partly shown.
@@ -161,13 +372,13 @@ pub fn checkbox(color: u32, checked: bool) -> Div {
     )
 }
 
-/// 14 px box with a 2 px edge in `color`; filled with a check, or a dash when mixed.
+/// 16 px box (radius 5) with a 1.5 px edge in `color`; filled with a check, or a dash when mixed.
 pub fn checkbox_state(color: u32, state: CheckState) -> Div {
     div()
-        .size(px(14.0))
+        .size(px(16.0))
         .flex_shrink_0()
-        .rounded(px(4.0))
-        .border_2()
+        .rounded(px(5.0))
+        .border(px(1.5))
         .border_color(rgb(color))
         .flex()
         .items_center()
@@ -179,33 +390,30 @@ pub fn checkbox_state(color: u32, state: CheckState) -> Div {
                 } else {
                     "icons/check.svg"
                 },
-                10.0,
+                11.0,
                 0xffffff,
             ))
         })
 }
 
-/// The visual of an on/off switch (36 x 20, 16 px knob); wrap it in a clickable element.
+/// The visual of an on/off switch (32 x 18, 14 px knob): the primary track when on. Wrap it in a
+/// clickable element.
 pub fn switch(on: bool) -> Div {
     div()
-        .w(px(36.0))
-        .h(px(20.0))
+        .w(px(32.0))
+        .h(px(18.0))
         .flex_shrink_0()
         .rounded_full()
-        .bg(rgb(if on { p().accent } else { p().input }))
+        .bg(rgb(if on { p().primary } else { p().switch_off }))
         .child(
             div()
                 .absolute()
                 .top(px(2.0))
-                .left(px(if on { 18.0 } else { 2.0 }))
-                .size(px(16.0))
+                .left(px(if on { 16.0 } else { 2.0 }))
+                .size(px(14.0))
                 .rounded_full()
                 .shadow_sm()
-                .bg(rgb(if on {
-                    p().accent_foreground
-                } else {
-                    p().surface
-                })),
+                .bg(rgb(p().background)),
         )
         .relative()
 }
@@ -217,14 +425,14 @@ pub fn chip(text: impl Into<SharedString>) -> Div {
         .flex()
         .items_center()
         .flex_shrink_0()
-        .rounded(px(6.0))
-        .bg(rgb(p().sidebar_accent))
+        .rounded(px(RADIUS_SM))
+        .bg(rgb(p().sidebar_selected))
         .text_size(px(11.0))
         .text_color(rgb(p().muted))
         .child(text.into())
 }
 
-/// Keycap for shortcut hints: Geist Mono 11, a 2 px bottom edge.
+/// Keycap for shortcut hints: Geist Mono 10.5 in a 1 px ring.
 pub fn kbd(text: impl Into<SharedString>) -> Div {
     div()
         .h(px(18.0))
@@ -234,20 +442,23 @@ pub fn kbd(text: impl Into<SharedString>) -> Div {
         .items_center()
         .justify_center()
         .flex_shrink_0()
-        .rounded(px(4.0))
+        .rounded(px(RADIUS_XS))
         .border_1()
-        .border_b_2()
         .border_color(rgb(p().border))
-        .bg(rgb(p().background))
         .font_family(crate::fonts::MONO)
         .font_weight(FontWeight::MEDIUM)
-        .text_size(px(11.0))
+        .text_size(px(10.5))
         .text_color(rgb(p().muted))
         .child(text.into())
 }
 
-/// Keycap on an accent button (a shortcut hint inside Send or New message).
-pub fn kbd_on_accent(text: impl Into<SharedString>) -> Div {
+/// Neutral grey at `alpha`: the keycap fill on a primary button, whichever way it is inverted.
+fn rgba_gray(alpha: f32) -> Hsla {
+    hsla(0.0, 0.0, 0.5, alpha)
+}
+
+/// Keycap on a primary button (a shortcut hint inside Send or New message).
+pub fn kbd_on_primary(text: impl Into<SharedString>) -> Div {
     let palette = p();
     div()
         .h(px(18.0))
@@ -257,14 +468,12 @@ pub fn kbd_on_accent(text: impl Into<SharedString>) -> Div {
         .items_center()
         .justify_center()
         .flex_shrink_0()
-        .rounded(px(4.0))
-        .border_1()
-        .border_color(rgb(palette.accent_foreground).opacity(0.22))
-        .bg(rgb(palette.accent_foreground).opacity(0.18))
+        .rounded(px(RADIUS_XS))
+        .bg(rgba_gray(0.28))
         .font_family(crate::fonts::MONO)
         .font_weight(FontWeight::MEDIUM)
-        .text_size(px(11.0))
-        .text_color(rgb(palette.accent_foreground))
+        .text_size(px(10.5))
+        .text_color(rgb(palette.on_primary))
         .child(text.into())
 }
 
@@ -275,26 +484,6 @@ pub fn accent_subtle() -> Hsla {
         .into()
 }
 
-/// Small bordered chip naming an account, with its colour dot.
-pub fn account_chip(color: u32, text: impl Into<SharedString>) -> Div {
-    div()
-        .h(px(18.0))
-        .px(px(6.0))
-        .flex()
-        .items_center()
-        .gap(px(5.0))
-        .flex_shrink_0()
-        .rounded(px(6.0))
-        .border_1()
-        .border_color(rgb(p().border))
-        .text_size(px(11.0))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(rgb(p().muted))
-        .child(div().size(px(6.0)).rounded_full().bg(rgb(color)))
-        .child(text.into())
-}
-
-/// Centred empty or error state: icon tile, 16 px title and an optional muted line.
 pub fn empty_state(
     icon_path: &'static str,
     title: impl Into<SharedString>,
@@ -310,7 +499,7 @@ pub fn empty_state(
         .child(
             div()
                 .size(px(44.0))
-                .rounded(px(12.0))
+                .rounded(px(crate::theme::RADIUS_XL))
                 .bg(rgb(p().hover))
                 .flex()
                 .items_center()
@@ -368,7 +557,7 @@ pub fn banner(tone: Tone, icon_path: &'static str, text: impl Into<SharedString>
 pub fn banner_with(tone: Tone, icon_path: &'static str, content: impl IntoElement) -> Div {
     let palette = p();
     let (background, foreground): (Hsla, u32) = match tone {
-        Tone::Info => (rgb(palette.sidebar_accent).into(), palette.muted),
+        Tone::Info => (rgb(palette.sidebar_selected).into(), palette.muted),
         Tone::Accent => (accent_subtle(), palette.accent),
         Tone::Warning => (
             rgb(crate::theme::SUNLIGHT).opacity(0.14).into(),
@@ -388,7 +577,7 @@ pub fn banner_with(tone: Tone, icon_path: &'static str, content: impl IntoElemen
         .py(px(8.0))
         .pl(px(12.0))
         .pr(px(8.0))
-        .rounded(px(10.0))
+        .rounded(px(crate::theme::RADIUS_LG))
         .bg(background)
         .text_size(px(13.0))
         .text_color(rgb(palette.foreground))
@@ -416,11 +605,11 @@ pub fn small_primary_button_with(
         .items_center()
         .justify_center()
         .flex_shrink_0()
-        .rounded(px(6.0))
-        .bg(rgb(p().accent))
+        .rounded(px(RADIUS_SM))
+        .bg(rgb(p().primary))
         .text_size(px(13.0))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(p().accent_foreground))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(rgb(p().on_primary))
         .hover(|style| style.opacity(0.9))
         .child(content)
 }
@@ -435,9 +624,9 @@ pub fn small_outline_button(id: impl Into<ElementId>, content: impl IntoElement)
         .justify_center()
         .gap(px(6.0))
         .flex_shrink_0()
-        .rounded(px(6.0))
+        .rounded(px(RADIUS_SM))
         .border_1()
-        .border_color(rgb(p().input))
+        .border_color(rgb(p().border))
         .text_size(px(12.5))
         .font_weight(FontWeight::MEDIUM)
         .text_color(rgb(p().foreground))
@@ -471,7 +660,7 @@ pub fn pill(tone: PillTone, text: impl Into<SharedString>) -> Div {
         .flex()
         .items_center()
         .flex_shrink_0()
-        .rounded(px(10.0))
+        .rounded(px(crate::theme::RADIUS_LG))
         .bg(background)
         .text_size(px(11.5))
         .font_weight(FontWeight::MEDIUM)
@@ -506,18 +695,10 @@ pub fn overlay_shadow() -> Vec<BoxShadow> {
 
 pub fn card() -> Div {
     div()
-        .rounded(px(14.0))
+        .rounded(px(crate::theme::RADIUS_XL))
         .border_1()
         .border_color(rgb(p().border))
         .bg(rgb(p().surface))
-}
-
-pub fn rule() -> Div {
-    div()
-        .h(px(1.0))
-        .w_full()
-        .flex_shrink_0()
-        .bg(rgb(p().divider))
 }
 
 pub fn muted_text(text: impl Into<SharedString>) -> Div {
@@ -551,15 +732,16 @@ pub fn setting_row(
         .flex()
         .items_center()
         .gap_6()
-        .py(px(14.0))
+        .min_h(px(52.0))
+        .px(px(14.0))
+        .py(px(8.0))
         .child(
             div()
                 .flex_1()
                 .min_w_0()
                 .child(
                     div()
-                        .text_size(px(14.0))
-                        .line_height(px(20.0))
+                        .text_size(px(13.0))
                         .font_weight(FontWeight::MEDIUM)
                         .child(title.into()),
                 )
@@ -567,8 +749,8 @@ pub fn setting_row(
                     element.child(
                         div()
                             .mt(px(2.0))
-                            .text_size(px(13.0))
-                            .line_height(px(18.0))
+                            .text_size(px(11.5))
+                            .line_height(px(17.0))
                             .text_color(rgb(p().muted))
                             .child(description),
                     )
@@ -584,122 +766,62 @@ pub fn setting_rows(rows: impl IntoIterator<Item = Div>) -> Div {
         .flex_col()
         .children(rows.into_iter().enumerate().map(|(index, row)| {
             row.when(index > 0, |row| {
-                row.border_t_1().border_color(rgb(p().divider))
+                row.border_t_1().border_color(rgb(p().border_subtle))
             })
         }))
 }
 
-/// A bordered group of settings rows under a 17 px title and an optional muted line.
+/// A group of settings rows: a micro label, an optional muted note, then one card of rows.
 pub fn setting_group(
     title: impl Into<SharedString>,
     summary: Option<SharedString>,
     rows: impl IntoIterator<Item = Div>,
 ) -> Div {
     div()
-        .mb(px(14.0))
-        .px(px(16.0))
-        .pt(px(6.0))
-        .pb(px(2.0))
-        .rounded(px(8.0))
-        .border_1()
-        .border_color(rgb(p().border))
-        .child(
-            div()
-                .mt(px(8.0))
-                .mb(px(if summary.is_some() { 4.0 } else { 6.0 }))
-                .text_size(px(17.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(title.into()),
-        )
+        .mb(px(20.0))
+        .child(div().mb(px(8.0)).ml(px(2.0)).child(micro_label(title)))
         .when_some(summary, |element, summary| {
             element.child(
                 div()
-                    .mb(px(6.0))
-                    .text_size(px(13.0))
-                    .line_height(px(18.0))
+                    .mb(px(8.0))
+                    .mx(px(2.0))
+                    .text_size(px(11.5))
+                    .line_height(px(17.0))
                     .text_color(rgb(p().muted))
                     .child(summary),
             )
         })
-        .child(setting_rows(rows))
+        .child(setting_card(rows))
 }
 
-/// Small label above rows that are not in a group: 12 px semibold muted.
-pub fn section_label(text: impl Into<SharedString>) -> Div {
-    div()
-        .pt(px(16.0))
-        .pb(px(2.0))
-        .text_size(px(12.0))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(p().muted))
-        .child(text.into())
+/// One card of settings rows with dividers between them.
+pub fn setting_card(rows: impl IntoIterator<Item = Div>) -> Div {
+    card().child(setting_rows(rows))
 }
 
-/// Page header of an account or Google page: a 44 px tile, a 17 px title and a muted line.
-pub fn page_header(
-    tile_content: impl IntoElement,
-    title: impl Into<SharedString>,
-    detail: impl Into<SharedString>,
-) -> Div {
-    div()
-        .flex()
-        .items_center()
-        .gap(px(14.0))
-        .pb(px(16.0))
-        .border_b_1()
-        .border_color(rgb(p().divider))
-        .child(
-            div()
-                .size(px(44.0))
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(10.0))
-                .border_1()
-                .border_color(rgb(p().border))
-                .bg(rgb(p().surface))
-                .child(tile_content),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .child(
-                    div()
-                        .truncate()
-                        .text_size(px(17.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(title.into()),
-                )
-                .child(
-                    div()
-                        .text_size(px(13.0))
-                        .text_color(rgb(p().muted))
-                        .child(detail.into()),
-                ),
-        )
-}
-
-/// Segmented choice: the selected option sits on the background, the rest on a tinted track.
+/// Segmented choice: 24 px tabs in a 2 px track; the chosen one is raised (surface, border ring and
+/// shadow), the rest sit flat on the track in muted text.
 pub fn segment(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     selected: bool,
 ) -> Stateful<Div> {
     interactive(id)
-        .h(px(28.0))
-        .px_3()
+        .h(px(SEGMENT_HEIGHT))
+        .px(px(10.0))
         .flex()
         .items_center()
-        .rounded(px(8.0))
+        .gap(px(6.0))
+        .rounded(px(crate::theme::RADIUS_SEGMENT))
         .text_size(px(13.0))
         .font_weight(FontWeight::MEDIUM)
         .when(selected, |element| {
             element
-                .bg(rgb(if p().dark { p().hover } else { p().background }))
+                .bg(rgb(p().surface))
+                .border_1()
+                .border_color(rgb(p().border))
                 .text_color(rgb(p().foreground))
-                .shadow_sm()
+                .shadow(raised_shadow())
         })
         .when(!selected, |element| element.text_color(rgb(p().muted)))
         .child(label.into())
@@ -708,11 +830,16 @@ pub fn segment(
 /// Track that holds [`segment`]s.
 pub fn segmented() -> Div {
     div()
+        .occlude()
+        .on_mouse_down(MouseButton::Left, |_, _, context| {
+            context.stop_propagation()
+        })
         .flex()
-        .gap_1()
+        .flex_shrink_0()
+        .gap(px(2.0))
         .p(px(2.0))
-        .rounded(px(10.0))
-        .bg(rgb(p().sidebar_accent))
+        .rounded(px(RADIUS_LG))
+        .bg(rgb(p().track))
 }
 
 /// Shell of a text field: 34 px, radius 10, a clear border that shows the control border on
@@ -733,12 +860,51 @@ pub fn field_shell(
         .flex()
         .items_center()
         .flex_shrink_0()
-        .rounded(px(10.0))
+        .rounded(px(RADIUS_LG))
         .border_1()
-        .border_color(rgb(p().input))
+        .border_color(rgb(p().border))
         .bg(rgb(p().surface))
         .text_size(px(13.0))
         .focus(|style| style.border_color(rgb(p().accent)))
+        .child(div().w_full().child(input))
+}
+
+/// An editor text field in the canvas style: no border or fill until the pointer is over it, a
+/// raised fill on hover and a raised fill with an accent border while it has focus. `large` is
+/// the 16 px title (36 px tall), otherwise the text is 12.5 px in a 28 px row.
+pub fn flat_field(
+    id: impl Into<ElementId>,
+    state: &Entity<gpui_kit::component::input::InputState>,
+    large: bool,
+    context: &App,
+) -> Stateful<Div> {
+    use gpui_kit::component::{Sizable, Size};
+    let palette = p();
+    let text_size = if large { 16.0 } else { 12.5 };
+    // A custom input size draws its text at 0.875 of the size and pads it 8 px.
+    let input = gpui_kit::component::input::Input::new(state)
+        .appearance(false)
+        .with_size(Size::Size(px(text_size / 0.875)));
+
+    div()
+        .id(id)
+        .track_focus(&state.read(context).focus_handle(context))
+        .w_full()
+        .h(px(if large { 36.0 } else { 28.0 }))
+        .px(px(2.0))
+        .flex()
+        .items_center()
+        .rounded(px(crate::theme::RADIUS_MD))
+        .border_1()
+        .border_color(transparent_black())
+        .text_size(px(text_size))
+        .when(large, |element| element.font_weight(FontWeight::MEDIUM))
+        .hover(|style| style.bg(rgb(palette.hover)))
+        .focus(|style| {
+            style
+                .bg(rgb(palette.hover))
+                .border_color(rgb(palette.accent).opacity(0.6))
+        })
         .child(div().w_full().child(input))
 }
 

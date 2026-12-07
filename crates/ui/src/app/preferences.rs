@@ -11,6 +11,8 @@ pub struct Preferences {
     pub tray_all_day: bool,
     pub working_hours: WorkingHours,
     pub theme: ThemeChoice,
+    /// 24-hour or 12-hour clock for the times the app shows (typed times stay `HH:MM`).
+    pub clock: ClockFormat,
     /// Toasts for event reminders; the tray reads this.
     pub reminders: bool,
     /// Toasts for new Inbox mail; the tray reads this.
@@ -18,7 +20,12 @@ pub struct Preferences {
     pub start_with_windows: bool,
     pub close_to_tray: bool,
     pub mail_density: MailDensity,
+    pub mail_layout: MailLayout,
     pub mark_read_on_open: bool,
+    /// Which app shows when the window opens.
+    pub open_on_start: OpenOnStart,
+    /// The app shown when the window was last closed or switched.
+    pub last_module: StartModule,
     #[serde(skip)]
     path: Option<PathBuf>,
 }
@@ -30,12 +37,16 @@ impl Default for Preferences {
             tray_all_day: true,
             working_hours: WorkingHours::default(),
             theme: ThemeChoice::System,
+            clock: ClockFormat::default(),
             reminders: true,
             mail_toasts: true,
             start_with_windows: false,
             close_to_tray: true,
             mail_density: MailDensity::Compact,
+            mail_layout: MailLayout::Focused,
             mark_read_on_open: true,
+            open_on_start: OpenOnStart::LastUsed,
+            last_module: StartModule::Calendar,
             path: None,
         }
     }
@@ -50,12 +61,102 @@ pub enum ThemeChoice {
     Dark,
 }
 
+/// How times of day are shown: `14:30` or `2:30 PM`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ClockFormat {
+    Hours24,
+    #[default]
+    Hours12,
+}
+
+impl ClockFormat {
+    /// A time of day: `14:30` or `2:30 PM`.
+    pub fn time<T: Timelike>(self, time: &T) -> String {
+        match self {
+            Self::Hours24 => format!("{:02}:{:02}", time.hour(), time.minute()),
+            Self::Hours12 => {
+                let (hour, suffix) = Self::twelve(time.hour());
+
+                format!("{hour}:{:02} {suffix}", time.minute())
+            }
+        }
+    }
+
+    /// A time of day without a needless `:00`: `14:30` or `2:30 PM` and `2 PM`. Event blocks,
+    /// chips and the popover use it.
+    pub fn compact<T: Timelike>(self, time: &T) -> String {
+        match self {
+            Self::Hours24 => self.time(time),
+            Self::Hours12 if time.minute() == 0 => {
+                let (hour, suffix) = Self::twelve(time.hour());
+
+                format!("{hour} {suffix}")
+            }
+            Self::Hours12 => self.time(time),
+        }
+    }
+
+    /// A span of times joined by an en dash: `10 AM–11:30 AM` or `10:00–11:30`.
+    pub fn range<T: Timelike>(self, start: &T, end: &T) -> String {
+        format!("{}–{}", self.compact(start), self.compact(end))
+    }
+
+    /// A whole hour for the timeline gutter: `14:00` or `2 PM`.
+    pub fn hour(self, hour: u32) -> String {
+        match self {
+            Self::Hours24 => format!("{hour:02}:00"),
+            Self::Hours12 => {
+                let (hour, suffix) = Self::twelve(hour);
+
+                format!("{hour} {suffix}")
+            }
+        }
+    }
+
+    fn twelve(hour: u32) -> (u32, &'static str) {
+        let suffix = if hour < 12 { "AM" } else { "PM" };
+
+        (
+            match hour % 12 {
+                0 => 12,
+                other => other,
+            },
+            suffix,
+        )
+    }
+}
+
 /// Row height of the mail list.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum MailDensity {
     #[default]
     Compact,
     Comfortable,
+}
+
+/// The app a new window starts in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum OpenOnStart {
+    #[default]
+    LastUsed,
+    Calendar,
+    Mail,
+}
+
+/// One of the two apps, as remembered between runs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum StartModule {
+    #[default]
+    Calendar,
+    Mail,
+}
+
+/// Where an open message appears: replacing the list, or beside it in a third pane.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum MailLayout {
+    #[default]
+    Focused,
+    ThreePane,
 }
 
 /// One weekday's working hours as minutes after local midnight; `end_minute` is on the same day.
@@ -193,6 +294,22 @@ mod tests {
         std::env::temp_dir()
             .join(format!("calendar-preferences-{}", uuid::Uuid::new_v4()))
             .join(name)
+    }
+
+    #[test]
+    fn the_clock_format_shows_both_styles_and_the_edges_of_the_day() {
+        let at = |hour, minute| chrono::NaiveTime::from_hms_opt(hour, minute, 0).unwrap();
+
+        assert_eq!(ClockFormat::Hours24.time(&at(0, 5)), "00:05");
+        assert_eq!(ClockFormat::Hours12.time(&at(0, 5)), "12:05 AM");
+        assert_eq!(ClockFormat::Hours12.time(&at(12, 0)), "12:00 PM");
+        assert_eq!(ClockFormat::Hours12.time(&at(14, 30)), "2:30 PM");
+        assert_eq!(ClockFormat::Hours24.hour(9), "09:00");
+        assert_eq!(ClockFormat::Hours12.hour(0), "12 AM");
+        assert_eq!(ClockFormat::Hours12.hour(23), "11 PM");
+        // A file without the field takes the design's default, the 12-hour clock.
+        let old: Preferences = serde_json::from_str(r#"{"sunday_first":true}"#).unwrap();
+        assert_eq!(old.clock, ClockFormat::Hours12);
     }
 
     #[test]

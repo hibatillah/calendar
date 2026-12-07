@@ -1,54 +1,149 @@
-//! The Settings dialog: left navigation, right content. One dialog for both modules, drawn in the
-//! Calendar settings layout. Accounts and Google access live in `accounts.rs`.
+//! The Settings page: the settings menu in the sidebar and one section of grouped cards in the
+//! content column, inside the main window next to the rail. Accounts and Google access live in
+//! `accounts.rs`; the Turn on Mail consent step is `consent.rs`.
 
-use super::preferences::{MailDensity, ThemeChoice};
+use super::preferences::{ClockFormat, MailDensity, MailLayout, ThemeChoice};
 use super::*;
+use crate::theme::{CONTROL_HEIGHT, RADIUS_MD, SEARCH_HEIGHT};
 use crate::widgets::{
-    PillTone, Tone, banner, icon, isolate, kbd, muted_text, nav_button, pill, segment, segmented,
-    setting_group, setting_row, switch,
+    PillTone, Tone, banner, disabled_because, ghost_button, icon, kbd, micro_label, muted_text,
+    pill, segment, segmented, setting_group, setting_row, switch, tip,
 };
 use brief_platform::{
     settings::Settings,
     vault::{CLIENT_SECRET_KEY, CLIENT_SERVICE, Vault},
 };
+use std::rc::Rc;
 
 /// Sending stays off until the 1a checklist passes: a build flag, not a user setting.
 pub(crate) const SENDING_ENABLED: bool = false;
 
-/// Navigation entries before the account pages: a heading, or an `(id, label, icon)` page.
+/// Width of the column of cards in the content area.
+const PAGE_WIDTH: f32 = 640.0;
+/// The Settings dialog: at most 900 x 620, 24 px from the window edges, nav 230 px.
+const DIALOG_WIDTH: f32 = 900.0;
+const DIALOG_HEIGHT: f32 = 620.0;
+const DIALOG_NAV_WIDTH: f32 = 230.0;
+const DIALOG_MARGIN: f32 = 24.0;
+
+/// Menu entries before the account pages: a heading, or a page as `(id, label, icon, search
+/// words)`.
 enum Entry {
     Heading(&'static str),
-    Page(&'static str, &'static str, &'static str),
+    Page(&'static str, &'static str, &'static str, &'static str),
 }
 
-const ENTRIES: [Entry; 10] = [
-    Entry::Page("general", "General", "icons/settings.svg"),
-    Entry::Page("notifications", "Notifications", "icons/bell.svg"),
-    Entry::Page("tray", "Tray and startup", "icons/power.svg"),
+const ENTRIES: [Entry; 11] = [
+    Entry::Heading("App"),
+    Entry::Page(
+        "general",
+        "General",
+        "icons/settings.svg",
+        "appearance theme dark light time format 12-hour 24-hour zone apps open on start shortcuts keyboard",
+    ),
+    Entry::Page(
+        "notifications",
+        "Notifications",
+        "icons/bell.svg",
+        "toast reminder event mail alert",
+    ),
+    Entry::Page(
+        "tray",
+        "Tray and startup",
+        "icons/monitor.svg",
+        "start with windows autostart keep running close background sync flyout",
+    ),
     Entry::Heading("Calendar"),
-    Entry::Page("calendar-view", "Calendar view", "icons/calendar-days.svg"),
-    Entry::Page("working-hours", "Working hours", "icons/clock.svg"),
+    Entry::Page(
+        "calendar-view",
+        "Calendar view",
+        "icons/calendar.svg",
+        "week start monday sunday navigation keys",
+    ),
+    Entry::Page(
+        "working-hours",
+        "Working hours",
+        "icons/clock.svg",
+        "schedule hours marker",
+    ),
     Entry::Heading("Mail"),
-    Entry::Page("mail", "Reading and writing", "icons/mail.svg"),
-    Entry::Page("privacy", "Privacy and storage", "icons/shield-check.svg"),
+    Entry::Page(
+        "mail",
+        "Reading and writing",
+        "icons/mail.svg",
+        "reading layout density compact comfortable mark read shortcuts",
+    ),
+    Entry::Page(
+        "privacy",
+        "Privacy and storage",
+        "icons/shield-check.svg",
+        "remote images network encryption data folder logs cache",
+    ),
     Entry::Heading("Accounts"),
 ];
-
-/// The dialog is the navigation (220) plus a readable content column (about 560 inside the
-/// padding); it shrinks to fit a 960 x 600 window with a 24 px margin and never grows past this.
-const DIALOG_MAX_WIDTH: f32 = 840.0;
-const DIALOG_MAX_HEIGHT: f32 = 680.0;
 
 /// Prefix of the section id of one account's page: `account:<account_id>`.
 pub(super) const ACCOUNT_PAGE: &str = "account:";
 
-/// Whether `section` names a page this dialog can show.
+/// Whether `section` names a page the Settings page can show.
 fn known_section(section: &str) -> bool {
     section.starts_with(ACCOUNT_PAGE)
         || matches!(section, "accounts" | "google" | "google-guide")
         || ENTRIES
             .iter()
-            .any(|entry| matches!(entry, Entry::Page(id, _, _) if *id == section))
+            .any(|entry| matches!(entry, Entry::Page(id, ..) if *id == section))
+}
+
+/// The section to show once an account may have been removed: its page stays while the account
+/// exists, otherwise the first remaining account, otherwise the empty Accounts page.
+pub(super) fn section_after_removal<'a>(
+    section: &str,
+    mut account_ids: impl Iterator<Item = &'a str> + Clone,
+) -> String {
+    let Some(removed) = section.strip_prefix(ACCOUNT_PAGE) else {
+        return section.to_owned();
+    };
+    if account_ids.clone().any(|account_id| account_id == removed) {
+        return section.to_owned();
+    }
+
+    account_ids.next().map_or_else(
+        || "accounts".to_owned(),
+        |first| format!("{ACCOUNT_PAGE}{first}"),
+    )
+}
+
+/// The header's title and one-line description of a section; `email` names an account page.
+pub(super) fn section_heading(section: &str, email: Option<&str>) -> (String, &'static str) {
+    let (title, meta) = match section {
+        "notifications" => (
+            "Notifications",
+            "Windows notifications for Calendar and Mail",
+        ),
+        "tray" => ("Tray and startup", "How Brief runs in the background"),
+        "calendar-view" => ("Calendar view", "Week, day and month layout"),
+        "working-hours" => (
+            "Working hours",
+            "Marked in the time gutter of day and week views",
+        ),
+        "mail" => ("Reading and writing", "Mail layout and composing"),
+        "privacy" => (
+            "Privacy and storage",
+            "What Mail loads and keeps on this PC",
+        ),
+        "accounts" => ("Google accounts", "No account is connected yet"),
+        "google" => ("Google access", "Your OAuth client and what Brief may use"),
+        "google-guide" => ("Set up your Google client", "About 5 minutes, done once"),
+        other if other.starts_with(ACCOUNT_PAGE) => {
+            return (
+                email.unwrap_or("Google account").to_owned(),
+                "Google account",
+            );
+        }
+        _ => ("General", "Appearance, time and apps"),
+    };
+
+    (title.to_owned(), meta)
 }
 
 /// Inputs of the Google access page.
@@ -103,6 +198,13 @@ impl Shell {
         } else {
             section.to_owned()
         };
+        // Choosing the page that is already open keeps what was typed on it.
+        if self.settings_open
+            && section == self.settings_section
+            && (section != "working-hours" || self.working_form.is_some())
+        {
+            return context.notify();
+        }
         self.working_form =
             (section == "working-hours").then(|| self.new_working_form(window, context));
         // Coming back from the setup guide keeps what was typed; any other way in starts from
@@ -151,19 +253,15 @@ impl Shell {
             .detach();
     }
 
-    /// Closes Settings and releases the page inputs.
+    /// Leaves the Settings page and releases the page inputs.
     pub(super) fn close_settings(&mut self) {
         self.settings_open = false;
+        // Leaving for Calendar with an account ends setup for good.
+        if !self.snapshot.accounts.is_empty() {
+            self.finish_setup();
+        }
         self.settings_section = "general".into();
         self.working_form = None;
-    }
-
-    pub(super) fn choice(
-        identifier: &'static str,
-        label: &'static str,
-        selected: bool,
-    ) -> Stateful<Div> {
-        segment(identifier, label, selected)
     }
 
     /// Re-aligns the shown week to the new first day, then remembers the choice.
@@ -172,7 +270,7 @@ impl Shell {
             return;
         }
         self.preferences.sunday_first = sunday_first;
-        if !self.month_view {
+        if self.view == GridView::Week {
             self.date = week_start(self.date, sunday_first);
         }
         self.horizontal_fraction = 0.0;
@@ -180,11 +278,7 @@ impl Shell {
         context.notify();
     }
 
-    pub(super) fn set_tray_all_day(&mut self, show: bool, context: &mut Context<Self>) {
-        self.save_preferences(context, |preferences| preferences.tray_all_day = show);
-    }
-
-    fn save_preferences(
+    pub(super) fn save_preferences(
         &mut self,
         context: &mut Context<Self>,
         change: impl FnOnce(&mut Preferences),
@@ -241,23 +335,47 @@ impl Shell {
         )
     }
 
+    /// A segmented choice of two or three values; `pick` gets the index of the chosen one.
+    fn choice(
+        &self,
+        id: &'static str,
+        current: usize,
+        labels: &'static [&'static str],
+        context: &mut Context<Self>,
+        pick: impl Fn(&mut Self, usize, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Div {
+        let pick = Rc::new(pick);
+
+        segmented().children(labels.iter().enumerate().map(|(index, label)| {
+            let pick = pick.clone();
+            let selector = format!("{id}-{index}");
+            segment(
+                SharedString::from(selector.clone()),
+                *label,
+                index == current,
+            )
+            .debug_selector(move || selector.clone())
+            .on_click(context.listener(move |app, _, window, context| {
+                pick(app, index, window, context);
+                context.notify();
+            }))
+        }))
+    }
+
+    /// Shortcut keys drawn as one keycap each.
+    fn keys(keys: &[&'static str]) -> Div {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .children(keys.iter().map(|key| kbd(*key)))
+    }
+
     fn page_general(&self, content: Stateful<Div>, context: &mut Context<Self>) -> Stateful<Div> {
-        let theme = self.preferences.theme;
-        let option = |id: &'static str, label: &'static str, choice: ThemeChoice| {
-            segment(id, label, theme == choice).on_click(context.listener(
-                move |app, _, window, context| {
-                    app.save_preferences(context, |preferences| preferences.theme = choice);
-                    app.apply_theme(window, context);
-                },
-            ))
-        };
-        let keys = |first: &'static str, second: &'static str| {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(4.0))
-                .child(kbd(first))
-                .child(kbd(second))
+        let theme = match self.preferences.theme {
+            ThemeChoice::System => 0,
+            ThemeChoice::Light => 1,
+            ThemeChoice::Dark => 2,
         };
 
         content
@@ -267,16 +385,43 @@ impl Shell {
                 [
                     setting_row(
                         "Theme",
-                        "Match Windows or always use light or dark",
-                        segmented()
-                            .child(option("theme-system", "System", ThemeChoice::System))
-                            .child(option("theme-light", "Light", ThemeChoice::Light))
-                            .child(option("theme-dark", "Dark", ThemeChoice::Dark)),
+                        "Follow Windows, or always use light or dark",
+                        self.choice(
+                            "theme",
+                            theme,
+                            &["System", "Light", "Dark"],
+                            context,
+                            |app, index, window, context| {
+                                let choice =
+                                    [ThemeChoice::System, ThemeChoice::Light, ThemeChoice::Dark]
+                                        [index];
+                                app.save_preferences(context, |preferences| {
+                                    preferences.theme = choice
+                                });
+                                app.apply_theme(window, context);
+                            },
+                        ),
                     ),
                     setting_row(
-                        "Display time zone",
-                        "Every day boundary uses the Windows time zone",
-                        muted_text(format!("{} (system)", self.timezone.name())),
+                        "Time format",
+                        "How times appear in Calendar, Mail and the tray",
+                        self.choice(
+                            "clock",
+                            usize::from(self.preferences.clock == ClockFormat::Hours24),
+                            &["12-hour", "24-hour"],
+                            context,
+                            |app, index, _, context| {
+                                let clock = [ClockFormat::Hours12, ClockFormat::Hours24][index];
+                                app.save_preferences(context, |preferences| {
+                                    preferences.clock = clock
+                                });
+                            },
+                        ),
+                    ),
+                    setting_row(
+                        "Time zone",
+                        "Detected from Windows",
+                        muted_text(self.timezone.name()),
                     ),
                 ],
             ))
@@ -285,31 +430,18 @@ impl Shell {
                 None,
                 [
                     setting_row(
-                        "Switch app",
-                        "Calendar and Mail share one window",
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(12.0))
-                            .child(keys("Ctrl", "1"))
-                            .child(keys("Ctrl", "2")),
-                    ),
-                    setting_row("Open settings", "From any screen", keys("Ctrl", ",")),
-                ],
-            ))
-            .child(setting_group(
-                "About",
-                None,
-                [
-                    setting_row(
-                        "Brief",
-                        format!("Version {} · Open source (MIT)", env!("CARGO_PKG_VERSION")),
-                        crate::brand::mark(24.0, p().foreground),
+                        "Open settings",
+                        "From any screen",
+                        Self::keys(&["Ctrl", ","]),
                     ),
                     setting_row(
-                        "No backend",
-                        "Brief talks to Google directly with your own OAuth client and keeps a local cache. Nothing is sent anywhere else.",
-                        div(),
+                        "Keyboard shortcuts",
+                        "Mail shortcuts are listed under Reading and writing",
+                        ghost_button("shortcut-list-link", "Show all").on_click(context.listener(
+                            |app, _, window, context| {
+                                app.select_settings_section("mail", window, context)
+                            },
+                        )),
                     ),
                 ],
             ))
@@ -322,7 +454,7 @@ impl Shell {
     ) -> Stateful<Div> {
         content
             .child(setting_group(
-                "Event notifications",
+                "Events",
                 Some("Shown as Windows notifications, also while the app is closed to the tray.".into()),
                 [self.preference_switch(
                     "pref-reminders",
@@ -335,7 +467,7 @@ impl Shell {
                 )],
             ))
             .child(setting_group(
-                "Mail notifications",
+                "Mail",
                 Some("Alerts only for new unread mail in Inbox. They show sender and subject.".into()),
                 [self.preference_switch(
                     "pref-mail-toasts",
@@ -353,17 +485,15 @@ impl Shell {
     }
 
     fn page_tray(&self, content: Stateful<Div>, context: &mut Context<Self>) -> Stateful<Div> {
-        let tray_all_day = self.preferences.tray_all_day;
-
         content
             .child(setting_group(
-                "Tray and startup",
+                "Startup",
                 None,
                 [
                     self.preference_switch(
                         "pref-autostart",
                         "Start with Windows",
-                        "Start the tray icon when you sign in. The window stays closed until you open it",
+                        "Launch the app when you sign in. The window stays closed until you open it",
                         self.preferences.start_with_windows,
                         false,
                         context,
@@ -374,28 +504,26 @@ impl Shell {
                     self.preference_switch(
                         "pref-close-to-tray",
                         "Keep running in the tray",
-                        "Closing the window leaves the tray icon running so sync and toasts continue",
+                        "Closing the window keeps reminders and mail alerts on",
                         self.preferences.close_to_tray,
                         false,
                         context,
                         |preferences| preferences.close_to_tray = !preferences.close_to_tray,
                     ),
-                    setting_row(
-                        "All-day events in the tray list",
-                        "Show all-day events in the list that opens from the tray icon",
-                        segmented()
-                            .child(segment("tray-all-day-on", "Show", tray_all_day).on_click(
-                                context.listener(|app, _, _, context| {
-                                    app.set_tray_all_day(true, context)
-                                }),
-                            ))
-                            .child(segment("tray-all-day-off", "Hide", !tray_all_day).on_click(
-                                context.listener(|app, _, _, context| {
-                                    app.set_tray_all_day(false, context)
-                                }),
-                            )),
-                    ),
                 ],
+            ))
+            .child(setting_group(
+                "Tray icon",
+                None,
+                [self.preference_switch(
+                    "pref-tray-all-day",
+                    "All-day events in the tray list",
+                    "Show all-day events in the list that opens from the tray icon",
+                    self.preferences.tray_all_day,
+                    false,
+                    context,
+                    |preferences| preferences.tray_all_day = !preferences.tray_all_day,
+                )],
             ))
             .child(setting_group(
                 "Background sync",
@@ -420,46 +548,37 @@ impl Shell {
         content: Stateful<Div>,
         context: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let sunday_first = self.preferences.sunday_first;
+        let row =
+            |title: &'static str, keys: &[&'static str]| setting_row(title, "", Self::keys(keys));
 
         content
             .child(setting_group(
-                "Calendar view",
+                "Layout",
                 None,
                 [setting_row(
                     "Start week on",
-                    "First day of the week in every calendar view",
-                    segmented()
-                        .child(
-                            Self::choice("week-start-monday", "Monday", !sunday_first).on_click(
-                                context.listener(|app, _, _, context| {
-                                    app.set_week_start(false, context)
-                                }),
-                            ),
-                        )
-                        .child(
-                            Self::choice("week-start-sunday", "Sunday", sunday_first).on_click(
-                                context.listener(|app, _, _, context| {
-                                    app.set_week_start(true, context)
-                                }),
-                            ),
-                        ),
+                    "First day in every calendar view",
+                    self.choice(
+                        "week-start",
+                        usize::from(self.preferences.sunday_first),
+                        &["Monday", "Sunday"],
+                        context,
+                        |app, index, _, context| app.set_week_start(index == 1, context),
+                    ),
                 )],
             ))
-            .child(muted_text(
-                "Working hours have their own page. Events are coloured by account; accounts are managed under Accounts.",
+            .child(setting_group(
+                "Navigation",
+                None,
+                [
+                    row("Go to today", &["T"]),
+                    row("Day, week, month", &["D", "W", "M"]),
+                    row("New event", &["N"]),
+                ],
             ))
     }
 
     fn page_mail(&self, content: Stateful<Div>, context: &mut Context<Self>) -> Stateful<Div> {
-        let density = self.preferences.mail_density;
-        let density_option = |id: &'static str, label: &'static str, choice: MailDensity| {
-            segment(id, label, density == choice).on_click(context.listener(
-                move |app, _, _, context| {
-                    app.save_preferences(context, |preferences| preferences.mail_density = choice)
-                },
-            ))
-        };
         let shortcuts = [
             ("j / k", "Next / previous message"),
             ("e", "Archive"),
@@ -473,7 +592,7 @@ impl Shell {
 
         content
             .when(!SENDING_ENABLED, |element| {
-                element.child(div().mb(px(14.0)).child(banner(
+                element.child(div().mb(px(20.0)).child(banner(
                     Tone::Warning,
                     "icons/lock.svg",
                     "Sending and saving drafts are turned off in this build until the first release checks pass.",
@@ -484,15 +603,36 @@ impl Shell {
                 None,
                 [
                     setting_row(
+                        "Reading layout",
+                        "Focused opens a message over the list",
+                        self.choice(
+                            "mail-layout",
+                            usize::from(self.preferences.mail_layout == MailLayout::ThreePane),
+                            &["Focused", "Three-pane"],
+                            context,
+                            |app, index, _, context| {
+                                app.set_mail_layout(
+                                    [MailLayout::Focused, MailLayout::ThreePane][index],
+                                    context,
+                                )
+                            },
+                        ),
+                    ),
+                    setting_row(
                         "List density",
-                        "Compact fits more rows. Comfortable adds a snippet line.",
-                        segmented()
-                            .child(density_option("density-compact", "Compact", MailDensity::Compact))
-                            .child(density_option(
-                                "density-comfortable",
-                                "Comfortable",
-                                MailDensity::Comfortable,
-                            )),
+                        "Comfortable adds a snippet line",
+                        self.choice(
+                            "mail-density",
+                            usize::from(self.preferences.mail_density == MailDensity::Comfortable),
+                            &["Compact", "Comfortable"],
+                            context,
+                            |app, index, _, context| {
+                                let density = [MailDensity::Compact, MailDensity::Comfortable][index];
+                                app.save_preferences(context, |preferences| {
+                                    preferences.mail_density = density
+                                });
+                            },
+                        ),
                     ),
                     self.preference_switch(
                         "pref-mark-read",
@@ -509,13 +649,7 @@ impl Shell {
                 "Keyboard shortcuts",
                 None,
                 shortcuts.into_iter().map(|(keys, label)| {
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_3()
-                        .py(px(9.0))
-                        .child(div().w(px(110.0)).flex().child(kbd(keys)))
-                        .child(div().text_size(px(13.0)).text_color(rgb(p().muted)).child(label))
+                    setting_row(label, "", div().flex().child(kbd(keys)))
                 }),
             ))
     }
@@ -531,7 +665,7 @@ impl Shell {
                 None,
                 [
                     setting_row(
-                        "Remote images",
+                        "Load remote images",
                         "Always blocked, so senders cannot see when you open mail. Mail never fetches sender icons either",
                         pill(PillTone::Ok, "Always on"),
                     ),
@@ -560,10 +694,14 @@ impl Shell {
                         },
                     ),
                     setting_row(
-                        "Data folder",
-                        folder,
-                        div(),
+                        "Cache size limit",
+                        "How much mail Brief keeps on this PC",
+                        disabled_because(
+                            crate::widgets::button("cache-limit", "No limit"),
+                            "Not available yet: the cache has no size limit",
+                        ),
                     ),
+                    setting_row("Data folder", folder, div()),
                     setting_row(
                         "Logs",
                         "Logs hold identifiers and outcomes only: never tokens, event content or message text.",
@@ -573,58 +711,96 @@ impl Shell {
             ))
     }
 
-    /// One navigation row; `leading` is the icon or the account ring.
-    fn nav_item(
+    /// One menu row: the leading mark, the label and an optional trailing mark.
+    fn menu_row(
         id: SharedString,
         label: SharedString,
         leading: AnyElement,
+        trailing: Option<AnyElement>,
         selected: bool,
     ) -> Stateful<Div> {
         let palette = p();
+        let selector = format!("settings-page-{id}");
         div()
-            .id(SharedString::from(format!("settings-page-{id}")))
+            .id(SharedString::from(selector.clone()))
+            .debug_selector(move || selector.clone())
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, context| {
                 context.stop_propagation()
             })
             .cursor_pointer()
-            .h(px(34.0))
-            .px(px(10.0))
+            .h(px(CONTROL_HEIGHT))
+            .px(px(8.0))
             .flex()
             .items_center()
-            .gap(px(12.0))
-            .rounded(px(8.0))
-            .text_size(px(14.0))
-            .font_weight(if selected {
-                FontWeight::SEMIBOLD
-            } else {
-                FontWeight::MEDIUM
+            .gap(px(8.0))
+            .rounded(px(RADIUS_MD))
+            .text_size(px(13.0))
+            .font_weight(FontWeight::MEDIUM)
+            .when(selected, |element| {
+                element.bg(rgb(palette.sidebar_selected))
             })
-            .when(selected, |element| element.bg(rgb(palette.sidebar_accent)))
-            .hover(|style| style.bg(rgb(palette.sidebar_accent)))
+            .when(!selected, |element| {
+                element.hover(|style| style.bg(rgb(palette.sidebar_hover)))
+            })
             .child(leading)
-            .child(div().min_w_0().truncate().child(label))
+            .child(div().flex_1().min_w_0().truncate().child(label))
+            .children(trailing)
     }
 
-    fn nav_heading(text: &'static str) -> Div {
+    fn menu_heading(text: &'static str) -> Div {
         div()
-            .px(px(10.0))
-            .pt(px(12.0))
-            .pb(px(6.0))
-            .text_size(px(12.0))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(rgb(p().muted))
-            .child(text)
+            .h(px(26.0))
+            .mt(px(6.0))
+            .pl(px(8.0))
+            .flex()
+            .items_center()
+            .child(micro_label(text))
     }
 
-    fn settings_nav(&self, context: &mut Context<Self>) -> Stateful<Div> {
+    /// The "Search settings" field: filters the menu by page name and the words on the page.
+    fn settings_search_field(&self) -> Div {
+        let palette = p();
+
+        div().px(px(12.0)).pt(px(10.0)).pb(px(4.0)).child(
+            div()
+                .h(px(SEARCH_HEIGHT))
+                .px(px(10.0))
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .rounded(px(crate::theme::RADIUS_LG))
+                .border_1()
+                .border_color(rgb(palette.border))
+                .bg(rgb(palette.surface))
+                .text_size(px(13.0))
+                .child(icon("icons/search.svg", 14.0, palette.muted))
+                .child(
+                    div()
+                        .flex_1()
+                        .child(Input::new(&self.settings_search).appearance(false)),
+                ),
+        )
+    }
+
+    /// The Settings sidebar (224 px): search, the App, Calendar and Mail pages, then the accounts
+    /// with their colour dot and a mark when one needs signing in, Google access and a plus to add
+    /// an account.
+    pub(super) fn settings_sidebar(&self, context: &mut Context<Self>) -> Div {
         let palette = p();
         let section = self.settings_section.as_str();
         let configured = self.snapshot.configured;
+        let query = self
+            .settings_search
+            .read(context)
+            .value()
+            .trim()
+            .to_lowercase();
+        let matches = |text: &str| query.is_empty() || text.to_lowercase().contains(&query);
         let page_icon = |path: &'static str, selected: bool| {
             icon(
                 path,
-                16.0,
+                15.0,
                 if selected {
                     palette.foreground
                 } else {
@@ -633,161 +809,361 @@ impl Shell {
             )
             .into_any_element()
         };
-
-        div()
-            .id("settings-nav")
-            .w(px(220.0))
-            .h_full()
-            .flex_shrink_0()
-            .flex()
-            .flex_col()
-            .gap(px(2.0))
-            .px(px(10.0))
-            .py(px(16.0))
-            .overflow_y_scroll()
-            .bg(rgb(palette.sidebar))
-            .border_r_1()
-            .border_color(rgb(palette.border_sidebar))
-            .child(
-                div()
-                    .px(px(10.0))
-                    .pb(px(6.0))
-                    .text_size(px(12.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(palette.muted))
-                    .child("Settings"),
-            )
-            .children(ENTRIES.iter().map(|entry| match entry {
-                Entry::Heading(text) => Self::nav_heading(text).into_any_element(),
-                Entry::Page(id, label, icon_path) => {
+        // A heading shows when its section has a page to show.
+        let mut elements: Vec<AnyElement> = Vec::new();
+        let mut pending_heading: Option<&'static str> = None;
+        for entry in &ENTRIES {
+            match entry {
+                Entry::Heading(text) => pending_heading = Some(text),
+                Entry::Page(id, label, icon_path, words) => {
+                    if !(matches(label) || matches(words)) {
+                        continue;
+                    }
+                    if let Some(heading) = pending_heading.take() {
+                        elements.push(Self::menu_heading(heading).into_any_element());
+                    }
                     let selected = section == *id;
                     let id = *id;
-                    Self::nav_item(
-                        id.into(),
-                        (*label).into(),
-                        page_icon(icon_path, selected),
-                        selected,
-                    )
-                    .on_click(context.listener(move |app, _, window, context| {
-                        app.select_settings_section(id, window, context)
-                    }))
-                    .into_any_element()
+                    elements.push(
+                        Self::menu_row(
+                            id.into(),
+                            (*label).into(),
+                            page_icon(icon_path, selected),
+                            None,
+                            selected,
+                        )
+                        .on_click(context.listener(move |app, _, window, context| {
+                            app.select_settings_section(id, window, context)
+                        }))
+                        .into_any_element(),
+                    );
                 }
-            }))
-            .children(self.snapshot.accounts.iter().map(|account| {
+            }
+        }
+        let accounts: Vec<AnyElement> = self
+            .snapshot
+            .accounts
+            .iter()
+            .filter(|account| matches(&account.email))
+            .map(|account| {
                 let page = format!("{ACCOUNT_PAGE}{}", account.account_id);
                 let selected = section == page;
-                let ring = div()
-                    .size(px(16.0))
+                let dot = div()
+                    .size(px(10.0))
                     .flex_shrink_0()
-                    .rounded_full()
-                    .border_2()
-                    .border_color(rgb(account.color()))
+                    .rounded(px(3.0))
+                    .bg(rgb(account.color()))
                     .into_any_element();
-                let target = page.clone();
-                Self::nav_item(page.into(), account.email.clone().into(), ring, selected)
-                    .on_click(context.listener(move |app, _, window, context| {
-                        app.select_settings_section(&target, window, context)
-                    }))
+                let warning = account.needs_reconnect().then(|| {
+                    tip(
+                        div().id(SharedString::from(format!("needs-sign-in-{page}"))),
+                        "Needs sign-in",
+                    )
+                    .child(icon("icons/triangle-alert.svg", 13.0, palette.destructive))
                     .into_any_element()
-            }))
-            .child(
-                Self::nav_item(
-                    "add-google".into(),
-                    "Add Google account".into(),
-                    page_icon("icons/plus.svg", false),
-                    section == "accounts",
-                )
-                .font_weight(FontWeight::MEDIUM)
-                .on_click(context.listener(move |app, _, window, context| {
-                    if configured || app.demo {
-                        if app.snapshot.accounts.is_empty() {
-                            app.select_settings_section("accounts", window, context);
-                        }
-                        app.handle.connect();
-                        context.notify();
-                    } else {
-                        app.select_settings_section("google", window, context);
-                    }
-                })),
-            )
-            .child({
-                let selected = matches!(section, "google" | "google-guide");
-                Self::nav_item(
-                    "google".into(),
-                    "Google access".into(),
-                    page_icon("icons/key-round.svg", selected),
+                });
+                let target = page.clone();
+                Self::menu_row(
+                    page.into(),
+                    account.email.clone().into(),
+                    dot,
+                    warning,
                     selected,
                 )
-                .on_click(context.listener(|app, _, window, context| {
-                    app.select_settings_section("google", window, context)
+                .on_click(context.listener(move |app, _, window, context| {
+                    app.select_settings_section(&target, window, context)
                 }))
+                .into_any_element()
             })
+            .collect();
+        let show_accounts = query.is_empty() || !accounts.is_empty() || matches("google access");
+        let show_access = matches("google access oauth client");
+        let nothing_matches =
+            !query.is_empty() && elements.is_empty() && accounts.is_empty() && !show_access;
+
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(self.settings_search_field())
+            .child(
+                div()
+                    .id("settings-menu")
+                    .debug_selector(|| "settings-menu".into())
+                    .flex_1()
+                    .min_h_0()
+                    .px(px(10.0))
+                    .pb(px(10.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.0))
+                    .overflow_y_scroll()
+                    .children(elements)
+                    .when(nothing_matches, |element| {
+                        element.child(
+                            div()
+                                .id("settings-no-match")
+                                .debug_selector(|| "settings-no-match".into())
+                                .px(px(8.0))
+                                .py(px(10.0))
+                                .child(muted_text("No matching settings")),
+                        )
+                    })
+                    .when(show_accounts && !nothing_matches, |element| {
+                        element.child(
+                            div()
+                                .h(px(26.0))
+                                .mt(px(6.0))
+                                .pl(px(8.0))
+                                .flex()
+                                .items_center()
+                                .child(div().flex_1().child(micro_label("Accounts")))
+                                .child(
+                                    crate::widgets::nav_button(
+                                        "add-settings-account",
+                                        "icons/plus.svg",
+                                        13.0,
+                                    )
+                                    .size(px(22.0))
+                                    .on_click(
+                                        context.listener(move |app, _, window, context| {
+                                            if configured || app.demo {
+                                                if app.snapshot.accounts.is_empty() {
+                                                    app.select_settings_section(
+                                                        "accounts", window, context,
+                                                    );
+                                                }
+                                                app.handle.connect();
+                                                context.notify();
+                                            } else {
+                                                app.select_settings_section(
+                                                    "google", window, context,
+                                                );
+                                            }
+                                        }),
+                                    ),
+                                ),
+                        )
+                    })
+                    .when(
+                        self.snapshot.accounts.is_empty() && query.is_empty(),
+                        |element| {
+                            element.child(
+                                div()
+                                    .id("settings-no-accounts")
+                                    .px(px(8.0))
+                                    .py(px(6.0))
+                                    .child(muted_text("No accounts yet")),
+                            )
+                        },
+                    )
+                    .children(accounts)
+                    .when(show_access, |element| {
+                        let selected = matches!(section, "google" | "google-guide");
+                        element.child(
+                            Self::menu_row(
+                                "google".into(),
+                                "Google access".into(),
+                                page_icon("icons/key-round.svg", selected),
+                                None,
+                                selected,
+                            )
+                            .on_click(context.listener(
+                                |app, _, window, context| {
+                                    app.select_settings_section("google", window, context)
+                                },
+                            )),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .h(px(36.0))
+                    .px(px(16.0))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .border_t_1()
+                    .border_color(rgb(palette.border_subtle))
+                    .text_size(px(11.5))
+                    .text_color(rgb(palette.muted))
+                    .child(concat!("Version ", env!("CARGO_PKG_VERSION"))),
+            )
     }
 
-    pub(super) fn settings(&self, context: &mut Context<Self>) -> impl IntoElement {
+    /// The header of the open section: its title and description; the setup guide adds Back.
+    pub(super) fn settings_header(&self, context: &mut Context<Self>) -> super::modules::AppHeader {
+        let email = self
+            .settings_section
+            .strip_prefix(ACCOUNT_PAGE)
+            .and_then(|account_id| {
+                self.snapshot
+                    .accounts
+                    .iter()
+                    .find(|account| account.account_id == account_id)
+            })
+            .map(|account| account.email.as_str());
+        let (title, meta) = section_heading(&self.settings_section, email);
+        let meta = if self.setup && self.settings_section == "google" {
+            "Connect Google to start using Brief"
+        } else {
+            meta
+        };
+        let controls = (self.settings_section == "google-guide")
+            .then(|| {
+                ghost_button("guide-back", "Back")
+                    .debug_selector(|| "guide-back".into())
+                    .on_click(context.listener(|app, _, window, context| {
+                        app.select_settings_section("google", window, context)
+                    }))
+                    .into_any_element()
+            })
+            .into_iter()
+            .collect();
+
+        super::modules::AppHeader {
+            leading: None,
+            title,
+            meta: Some(meta.to_owned()),
+            controls,
+            primary: None,
+        }
+    }
+
+    /// Settings as a centred dialog over the open app: the section nav on the left, the open
+    /// section's title bar and grouped cards on the right. Outside it the scrim closes the
+    /// dialog, except while setup has nowhere else to go.
+    pub(super) fn settings_dialog(
+        &self,
+        window: &Window,
+        context: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let palette = p();
-        let content = div()
-            .id("settings-content")
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .px(px(28.0))
-            .pt(px(40.0))
-            .pb(px(24.0))
-            .overflow_y_scroll()
-            .bg(rgb(palette.background));
+        let viewport = window.viewport_size();
+        let width = DIALOG_WIDTH.min(f32::from(viewport.width) - 2.0 * DIALOG_MARGIN);
+        // Never into the header strip, which `modal_chrome` keeps usable above the dim layer.
+        let height = DIALOG_HEIGHT
+            .min(f32::from(viewport.height) - 2.0 * DIALOG_MARGIN.max(crate::theme::HEADER_HEIGHT));
+        let locked = self.setup_locked();
+        let header = self.settings_header(context);
+        let card = div()
+            .id("settings-dialog")
+            .debug_selector(|| "settings-dialog".into())
+            .w(px(width))
+            .h(px(height))
+            .flex()
+            .overflow_hidden()
+            .rounded(px(crate::theme::RADIUS_DIALOG))
+            .bg(rgb(palette.background))
+            .border_1()
+            .border_color(rgb(palette.border))
+            .shadow(crate::widgets::overlay_shadow())
+            .text_color(rgb(palette.foreground))
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, context| {
+                context.stop_propagation()
+            })
+            .child(
+                div()
+                    .w(px(DIALOG_NAV_WIDTH))
+                    .h_full()
+                    .flex_shrink_0()
+                    .flex()
+                    .flex_col()
+                    .bg(rgb(palette.sidebar))
+                    .border_r_1()
+                    .border_color(rgb(palette.border))
+                    .child(self.settings_sidebar(context)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .h(px(56.0))
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .pl(px(20.0))
+                            .pr(px(10.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(super::chrome::title_block(header.title, header.meta)),
+                            )
+                            .children(header.controls)
+                            .when(!locked, |bar| {
+                                bar.child(
+                                    crate::widgets::nav_button(
+                                        "close-settings",
+                                        "icons/x.svg",
+                                        16.0,
+                                    )
+                                    .debug_selector(|| "close-settings".into())
+                                    .on_click(
+                                        context.listener(|app, _, window, context| {
+                                            app.leave_settings(window, context)
+                                        }),
+                                    ),
+                                )
+                            }),
+                    )
+                    .child(self.settings_content(context)),
+            );
+
+        Self::centered_dialog(
+            "settings-dialog-layer",
+            card,
+            context,
+            |app, window, context| app.leave_settings(window, context),
+        )
+    }
+
+    /// The scrolling content of the open section: a centred 680 px column of grouped cards.
+    pub(super) fn settings_content(&self, context: &mut Context<Self>) -> AnyElement {
+        let column = div()
+            .id("settings-page")
+            .debug_selector(|| "settings-page".into())
+            .w(px(PAGE_WIDTH))
+            .max_w_full()
+            .flex()
+            .flex_col();
         let section = self.settings_section.clone();
-        let content = match section.as_str() {
-            "notifications" => self.page_notifications(content, context),
-            "tray" => self.page_tray(content, context),
-            "calendar-view" => self.page_calendar_view(content, context),
-            "working-hours" => self.working_hours_section(content, context),
-            "mail" => self.page_mail(content, context),
-            "privacy" => self.page_privacy(content),
-            "accounts" => self.no_account_page(content, context),
-            "google" => self.google_section(content, context),
-            "google-guide" => self.guide_section(content, context),
+        let column = match section.as_str() {
+            "notifications" => self.page_notifications(column, context),
+            "tray" => self.page_tray(column, context),
+            "calendar-view" => self.page_calendar_view(column, context),
+            "working-hours" => self.working_hours_section(column, context),
+            "mail" => self.page_mail(column, context),
+            "privacy" => self.page_privacy(column),
+            "accounts" => self.no_account_page(column, context),
+            "google" => self.google_section(column, context),
+            "google-guide" => self.guide_section(column, context),
             other => match other.strip_prefix(ACCOUNT_PAGE) {
-                Some(account_id) => self.account_page(account_id, content, context),
-                None => self.page_general(content, context),
+                Some(account_id) => self.account_page(account_id, column, context),
+                None => self.page_general(column, context),
             },
         };
 
-        isolate(div().id("settings-overlay").absolute().inset_0())
-            .bg(crate::theme::scrim())
+        div()
+            .id("settings-content")
+            .flex_1()
+            .min_h_0()
+            .px(px(16.0))
+            .pt(px(8.0))
+            .pb(px(24.0))
             .flex()
+            .flex_col()
             .items_center()
-            .justify_center()
-            .p(px(24.0))
-            .child(
-                div()
-                    .w_full()
-                    .max_w(px(DIALOG_MAX_WIDTH))
-                    .h_full()
-                    .max_h(px(DIALOG_MAX_HEIGHT))
-                    .relative()
-                    .flex()
-                    .rounded(px(14.0))
-                    .overflow_hidden()
-                    .bg(rgb(palette.background))
-                    .border_1()
-                    .border_color(rgb(palette.border))
-                    .shadow(crate::widgets::overlay_shadow())
-                    .child(self.settings_nav(context))
-                    .child(content)
-                    .child(
-                        nav_button("close-settings", "icons/x.svg", 14.0)
-                            .absolute()
-                            .top(px(14.0))
-                            .right(px(14.0))
-                            .on_click(context.listener(|app, _, window, context| {
-                                app.close_settings();
-                                app.focus.focus(window, context);
-                                context.notify();
-                            })),
-                    ),
-            )
+            .overflow_y_scroll()
+            .child(column)
+            .into_any_element()
     }
 
     /// Applies the saved theme choice; `System` follows the window's current appearance.
@@ -807,7 +1183,25 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
-    use super::known_section;
+    use super::{known_section, section_after_removal, section_heading};
+
+    #[test]
+    fn a_removed_accounts_page_moves_to_one_that_still_exists() {
+        let accounts = ["a", "b"];
+        assert_eq!(
+            section_after_removal("account:b", accounts.into_iter()),
+            "account:b"
+        );
+        assert_eq!(
+            section_after_removal("account:gone", accounts.into_iter()),
+            "account:a"
+        );
+        assert_eq!(
+            section_after_removal("account:gone", std::iter::empty()),
+            "accounts"
+        );
+        assert_eq!(section_after_removal("mail", std::iter::empty()), "mail");
+    }
 
     #[test]
     fn account_google_and_guide_pages_are_known_and_others_are_not() {
@@ -822,5 +1216,36 @@ mod tests {
             assert!(known_section(section), "{section}");
         }
         assert!(!known_section("billing") && !known_section(""));
+    }
+
+    #[test]
+    fn every_section_has_a_title_and_a_one_line_description() {
+        assert_eq!(
+            section_heading("tray", None),
+            (
+                "Tray and startup".to_owned(),
+                "How Brief runs in the background"
+            )
+        );
+        assert_eq!(
+            section_heading("account:a", Some("me@example.com")).0,
+            "me@example.com"
+        );
+        assert_eq!(section_heading("unknown", None).0, "General");
+        for section in [
+            "general",
+            "notifications",
+            "tray",
+            "calendar-view",
+            "working-hours",
+            "mail",
+            "privacy",
+            "accounts",
+            "google",
+            "google-guide",
+        ] {
+            let (title, meta) = section_heading(section, None);
+            assert!(!title.is_empty() && !meta.is_empty() && !meta.contains('\n'));
+        }
     }
 }

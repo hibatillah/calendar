@@ -14,7 +14,7 @@ from fontTools import subset
 LATIN_RANGES = (
     "U+0020-007E,U+00A0-017F,U+0218-021B,U+02C6,U+02DA,U+02DC,U+2010-2015,U+2018-201E,"
     "U+2020-2022,U+2026,U+2030,U+2032,U+2033,U+2039,U+203A,U+20AC,U+2122,U+2190-2193,"
-    "U+2212,U+2318,U+2325,U+21E7"
+    "U+2212,U+2318,U+2325,U+21E7,U+21B5"
 )
 FEATURES = ["kern", "liga", "calt", "ccmp", "locl", "mark", "mkmk", "tnum", "case", "ss01"]
 FILES = {

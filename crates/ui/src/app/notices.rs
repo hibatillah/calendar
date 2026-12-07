@@ -2,13 +2,16 @@ use super::*;
 
 impl Shell {
     /// First and last (exclusive) local date the current view needs events for.
-    fn displayed_dates(&self) -> (NaiveDate, NaiveDate) {
-        if self.month_view {
-            let cells = self.display_month_cells();
+    pub(super) fn displayed_dates(&self) -> (NaiveDate, NaiveDate) {
+        if self.view == GridView::Month {
+            let cells = self.month_view_cells();
             return (cells[0], cells[41] + Duration::days(1));
         }
 
-        (self.date, self.date + Duration::days(8))
+        (
+            self.date,
+            self.date + Duration::days(self.visible_days() + 1),
+        )
     }
 
     /// Why the view may look empty or stale. Each line is a state the user can act on; a calendar
@@ -53,8 +56,6 @@ impl Shell {
                     (end - Duration::days(1)).format("%b %-d, %Y")
                 ));
             }
-        } else if self.syncing {
-            notices.push("Loading your calendars…".into());
         }
 
         notices

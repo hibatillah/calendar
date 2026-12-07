@@ -31,9 +31,11 @@ struct Request {
 }
 
 impl Request {
-    /// `--agenda`, `--settings[=page]`, `--mail`, `--mail-message=<key>` (a clicked new-mail toast),
-    /// `--first-run` and, for reviewing screens without
-    /// a Google account, `--demo`, `--demo=reconnect`, `--demo=mail-access` and `--demo=empty` (with `--mail-open` or `--mail-compose` to
+    /// `--agenda`, `--settings[=page]`, `--mail`, `--new-event` and `--new-message` (the tray menu),
+    /// `--mail-message=<key>` (a clicked new-mail toast),
+    /// the demo-only `--mail-personal`, `--mail-three-pane`, `--mail-more` and `--mail-search`,
+    /// `--setup=client|signing-in|apps` (first launch, demo data), `--demo-consent=<stage>` and, for
+    /// reviewing screens without a Google account, `--demo`, `--demo=reconnect`, `--demo=mail-access` and `--demo=empty` (with `--mail-open` or `--mail-compose` to
     /// start on an open message or the compose panel). Unknown arguments are ignored.
     fn from_arguments(arguments: impl Iterator<Item = String>) -> Self {
         let mut request = Self::default();
@@ -50,7 +52,35 @@ impl Request {
                     request.launch.module = Module::Mail;
                     request.launch.mail_compose = true;
                 }
-                "--first-run" => request.launch.first_run = true,
+                "--setup=client" | "--setup=signing-in" | "--setup=apps" => {
+                    request.launch.demo = true;
+                    request.launch.setup = argument.strip_prefix("--setup=").map(str::to_owned);
+                }
+                "--new-event" => request.launch.new_event = true,
+                "--new-message" => {
+                    request.launch.module = Module::Mail;
+                    request.launch.new_message = true;
+                }
+                "--mail-personal" => request.launch.mail_personal = true,
+                "--mail-three-pane" => request.launch.mail_three_pane = true,
+                "--mail-more" => request.launch.mail_more = true,
+                "--mail-search" => request.launch.mail_search = true,
+                "--calendar-month" => request.launch.calendar_month = true,
+                "--calendar-day" => request.launch.calendar_day = true,
+                "--calendar-event" => request.launch.calendar_event = true,
+                "--calendar-edit" => request.launch.calendar_edit = true,
+                "--calendar-menu" => request.launch.calendar_menu = true,
+                other if other.starts_with("--calendar-panel=") => {
+                    request.launch.demo = true;
+                    request.launch.calendar_panel =
+                        other.strip_prefix("--calendar-panel=").map(str::to_owned);
+                }
+                other if other.starts_with("--calendar-days=") => {
+                    request.launch.demo = true;
+                    request.launch.calendar_days = other
+                        .strip_prefix("--calendar-days=")
+                        .and_then(|days| days.parse().ok());
+                }
                 other if other.starts_with("--mail-message=") => {
                     request.launch.module = Module::Mail;
                     request.launch.mail_message = other
@@ -75,6 +105,13 @@ impl Request {
                 other => {
                     if let Some(page) = other.strip_prefix("--settings=") {
                         request.launch.settings = Some(page.to_owned());
+                    } else if let Some(view) = other.strip_prefix("--demo-view=") {
+                        request.launch.demo = true;
+                        request.launch.view = Some(view.to_owned());
+                    } else if let Some(stage) = other.strip_prefix("--demo-consent=") {
+                        request.launch.demo = true;
+                        request.launch.mail_access = true;
+                        request.launch.consent = Some(stage.to_owned());
                     }
                 }
             }
@@ -135,17 +172,24 @@ fn main() {
             theme::apply(app::prefers_dark(&preferences, context), context);
             let mut initial = service::Model::default();
             if demo {
-                let variant = if request.launch.empty {
-                    demo::Variant::Empty
-                } else if request.launch.mail_access {
-                    demo::Variant::MailAccess
-                } else if request.launch.reconnect {
-                    demo::Variant::Reconnect
-                } else {
-                    demo::Variant::Healthy
-                };
+                let setup = request.launch.setup.as_deref();
+                let variant =
+                    if request.launch.empty || matches!(setup, Some("client" | "signing-in")) {
+                        demo::Variant::Empty
+                    } else if request.launch.mail_access || setup == Some("apps") {
+                        demo::Variant::MailAccess
+                    } else if request.launch.reconnect {
+                        demo::Variant::Reconnect
+                    } else {
+                        demo::Variant::Healthy
+                    };
                 let today = chrono::Utc::now().with_timezone(&demo::ZONE).date_naive();
-                initial.snapshot = Arc::new(demo::snapshot(variant, today));
+                initial.snapshot =
+                    Arc::new(demo::snapshot_for(variant, today, preferences.sunday_first));
+                initial.snapshot_loaded = true;
+                if setup == Some("signing-in") {
+                    initial.sign_in = service::SignInState::Waiting;
+                }
             }
             let model = context.new(|_| initial);
             if let Some(updates) = updates {
@@ -168,13 +212,16 @@ fn main() {
                 model,
                 launch: request.launch.clone(),
             });
-            // Closing the window always ends this process. With "Keep running in the tray" off it
-            // also ends the tray; the tray's own agenda popup never does.
-            let ends_tray_too = !demo && !request.agenda;
+            // Closing the last window always ends this process. With "Keep running in the tray" off
+            // it also ends the tray, but only once the main window was shown by this process: a
+            // process that only ever showed the flyout never does. Decided when the window closes,
+            // since the flyout can open the main window later.
             context
                 .on_window_closed(move |context, _| {
                     if context.windows().is_empty() {
                         let keep_tray = Preferences::load_from_data_directory().close_to_tray;
+                        let ends_tray_too =
+                            !demo && context.global::<DesktopState>().main.is_some();
                         tracing::info!(action = "last_window_closed", keep_tray);
                         if ends_tray_too && !keep_tray {
                             platform::tray_command("--quit");
@@ -212,15 +259,48 @@ fn main() {
 /// the tray's agenda popup) and apply the Settings, Mail or message part of it.
 fn forwarded_request(arguments: Vec<String>, context: &mut App) {
     let request = Request::from_arguments(arguments.into_iter());
-    context.global_mut::<DesktopState>().launch = request.launch.clone();
+    if request.agenda {
+        // A tray left click: the flyout, not the main window.
+        return open_agenda(context);
+    }
+    apply_to_main(request.launch, context);
+}
+
+/// Shows the main window and applies the Settings, Mail or message part of `launch` to it.
+fn apply_to_main(launch: Launch, context: &mut App) {
+    context.global_mut::<DesktopState>().launch = launch.clone();
     open_main(context);
     let handle = context.global::<DesktopState>().main;
     let view = context.global::<DesktopState>().view.clone();
     if let (Some(handle), Some(view)) = (handle, view) {
         let _ = handle.update(context, |_, window, context| {
             view.update(context, |app, context| {
-                app.apply_forwarded(&request.launch, window, context)
+                app.apply_forwarded(&launch, window, context)
             })
+        });
+    }
+}
+
+/// Opens one message of the flyout's mail list in the main window.
+pub fn show_message(message_key: String, context: &mut App) {
+    apply_to_main(
+        Launch {
+            module: Module::Mail,
+            mail_message: Some(message_key),
+            ..Launch::default()
+        },
+        context,
+    );
+}
+
+/// "New event" of the flyout: the main window with an empty event form.
+pub fn open_new_event(context: &mut App) {
+    open_main(context);
+    let handle = context.global::<DesktopState>().main;
+    let view = context.global::<DesktopState>().view.clone();
+    if let (Some(handle), Some(view)) = (handle, view) {
+        let _ = handle.update(context, |_, window, context| {
+            view.update(context, |app, context| app.open_new_event(window, context))
         });
     }
 }
@@ -235,7 +315,13 @@ pub fn open_main(context: &mut App) {
         context.global::<DesktopState>().handle.sync_now();
         return;
     }
-    let bounds = Bounds::centered(None, size(px(1180.0), px(760.0)), context);
+    // The demo opens at the design canvas size (1280 x 800) so screens can be compared 1:1.
+    let window_size = if context.global::<DesktopState>().launch.demo {
+        size(px(1280.0), px(800.0))
+    } else {
+        size(px(1180.0), px(760.0))
+    };
+    let bounds = Bounds::centered(None, window_size, context);
     let handle = context
         .open_window(
             WindowOptions {
@@ -294,14 +380,15 @@ pub fn show_event(event: brief_calendar::CalendarEvent, context: &mut App) {
     }
 }
 
-/// The tray's "coming up" popup. It removes itself when it loses focus, so this process ends then.
+/// The tray flyout (left click). It removes itself once it has been active and loses focus; the
+/// process ends with it only when nothing else is open.
 fn open_agenda(context: &mut App) {
-    let (model, service) = {
+    let (model, service, demo) = {
         let state = context.global::<DesktopState>();
-        (state.model.clone(), state.handle.clone())
+        (state.model.clone(), state.handle.clone(), state.launch.demo)
     };
     service.sync_now();
-    let bounds = platform::agenda_bounds(context);
+    let bounds = platform::agenda_bounds(context, !demo);
     let opened = context.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -323,6 +410,10 @@ fn open_agenda(context: &mut App) {
                     Preferences::load_from_data_directory(),
                 )
             });
+            if demo {
+                view.update(context, |app, _| app.use_demo_mail());
+            }
+            window.activate_window();
             context.new(|context| base::Root::new(view, window, context).bg(transparent_black()))
         },
     );
@@ -360,9 +451,16 @@ mod tests {
         assert_eq!(request(&["--mail-message="]).launch.mail_message, None);
         let open = request(&["--mail-open"]).launch;
         assert!(open.mail_open && !open.mail_compose && open.module == Module::Mail);
+        let draft = request(&["--new-message"]).launch;
+        assert!(draft.new_message && !draft.new_event && draft.module == Module::Mail);
+        assert!(request(&["--new-event"]).launch.new_event);
         let compose = request(&["--mail-compose"]).launch;
         assert!(compose.mail_compose && !compose.mail_open && compose.module == Module::Mail);
-        assert!(request(&["--first-run"]).launch.first_run);
+        let setup = request(&["--setup=signing-in"]).launch;
+        assert!(setup.demo && setup.setup.as_deref() == Some("signing-in"));
+        assert_eq!(request(&["--setup=other"]), Request::default());
+        let consent = request(&["--demo-consent=denied"]).launch;
+        assert!(consent.demo && consent.consent.as_deref() == Some("denied"));
         assert_eq!(request(&["--unknown"]), Request::default());
     }
 

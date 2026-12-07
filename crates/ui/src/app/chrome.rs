@@ -1,153 +1,270 @@
-//! Window chrome: the sidebar's top row (logo button for Settings, Calendar | Mail tabs), the
-//! floating window controls and the drag filler between them.
+//! Window chrome: the 50 px top bar and the window controls.
+//!
+//! Drag rules: every empty part of the header moves the window; every interactive
+//! element stops the press so a click never starts a move. The window controls are 28 px buttons
+//! centred in the header; on Windows their hit area is the full header height (the last one also
+//! covers the margin to the window edge) so the top-right corner always closes the window.
 
+use super::modules::{AppHeader, PrimaryAction};
 use super::*;
-use crate::{brand, theme::SUNLIGHT, widgets::icon};
+use crate::theme::{
+    CONTROL_HEIGHT, HEADER_HEIGHT, RADIUS_LG, RADIUS_MD, WINDOW_CLOSE, WINDOW_CLOSE_GLYPH,
+};
+use crate::widgets::{icon, kbd_on_primary, tip};
 
-/// Height of the top row in the sidebar and in the content column.
-pub(super) const TOP_ROW: f32 = 48.0;
-/// Three controls of 46 px each, kept clear on the right of the content's top row.
-pub(super) const CONTROLS_WIDTH: f32 = 138.0;
+/// Window size under which the primary action shows only its icon.
+const COMPACT_WIDTH: f32 = 1100.0;
+/// Gap between the window controls and the window edge.
+const CONTROLS_EDGE: f32 = 10.0;
+
+/// The header's title block: 16 px semibold title and a small meta on one baseline.
+pub(super) fn title_block(title: String, meta: Option<String>) -> Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .items_baseline()
+        .gap(px(8.0))
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_size(px(16.0))
+                .font_weight(FontWeight::MEDIUM)
+                .debug_selector(|| "header-title".into())
+                .child(title),
+        )
+        .when_some(meta, |element, meta| {
+            element.child(
+                div()
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
+                    .text_size(px(11.5))
+                    .text_color(rgb(p().muted))
+                    .child(meta),
+            )
+        })
+}
+
+/// The large title row under the Calendar's top bar: 22 px semibold title, 12 px muted meta.
+pub(super) fn title_row(title: String, meta: Option<String>) -> Div {
+    div()
+        .h(px(crate::theme::TITLE_ROW_HEIGHT))
+        .flex_shrink_0()
+        .flex()
+        .items_baseline()
+        .gap(px(10.0))
+        .px(px(20.0))
+        .pt(px(8.0))
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_size(px(22.0))
+                .line_height(px(30.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .debug_selector(|| "header-title".into())
+                .child(title),
+        )
+        .when_some(meta, |element, meta| {
+            element.child(
+                div()
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
+                    .text_size(px(12.0))
+                    .text_color(rgb(p().muted))
+                    .child(meta),
+            )
+        })
+}
+
+/// Hover fill and glyph colour of a window control: Close is red with a white glyph in both
+/// themes, the others a neutral fill with the foreground glyph.
+fn control_hover(close: bool, palette: &crate::theme::Palette) -> (u32, u32) {
+    if close {
+        (WINDOW_CLOSE, WINDOW_CLOSE_GLYPH)
+    } else {
+        (palette.hover, palette.foreground)
+    }
+}
+
+/// Makes the element a window drag area. On Windows GPUI has no `start_window_move`, so the
+/// native caption hit test (`WindowControlArea::Drag`) does it; elsewhere a press starts the move.
+/// Interactive children occlude, so only the empty parts drag.
+pub(super) fn movable<E: InteractiveElement>(element: E) -> E {
+    #[cfg(target_os = "windows")]
+    let element = element.window_control_area(WindowControlArea::Drag);
+    #[cfg(not(target_os = "windows"))]
+    let element =
+        element.on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move());
+
+    element
+}
 
 impl Shell {
-    /// The sidebar's top row, built once and shared by both modules.
-    pub(super) fn shell_top(&self, context: &mut Context<Self>) -> Div {
-        let palette = p();
-        let unread = self.mail.unread_total();
-        let tab = |id: &'static str, module: Module, path: &'static str, dot: bool| {
-            let selected = self.module == module;
+    /// The strip over a modal scrim (compose): it keeps the window draggable
+    /// and the window controls reachable above the dim layer.
+    pub(super) fn modal_chrome(&self) -> Div {
+        movable(div())
+            .debug_selector(|| "modal-chrome".into())
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .h(px(HEADER_HEIGHT))
+            .flex()
+            .justify_end()
+            .child(self.window_controls())
+    }
 
-            div()
-                .id(id)
-                .occlude()
-                .on_mouse_down(MouseButton::Left, |_, _, context| {
-                    context.stop_propagation()
-                })
-                .cursor_pointer()
-                .relative()
-                .w(px(36.0))
-                .h(px(28.0))
+    /// The 50 px header of the content column: the app's title, controls and primary action, then
+    /// the window controls. Empty space drags the window.
+    pub(super) fn view_header(
+        &self,
+        header: AppHeader,
+        compact: bool,
+        context: &mut Context<Self>,
+    ) -> Div {
+        let AppHeader {
+            leading,
+            title,
+            meta,
+            controls,
+            primary,
+        } = header;
+        let has_leading = leading.is_some();
+        let calendar = self.module == Module::Calendar;
+
+        // Calendar: the bar holds only controls (right-aligned, as on the boards) and the title
+        // is the large row under it. Other apps keep the title in the bar.
+        let bar =
+            movable(div())
+                .h(px(HEADER_HEIGHT))
+                .flex_shrink_0()
                 .flex()
                 .items_center()
-                .justify_center()
-                .rounded(px(8.0))
-                .when(selected, |element| {
-                    element.bg(rgb(palette.background)).shadow_sm()
-                })
-                .child(icon(
-                    path,
-                    17.0,
-                    if selected {
-                        palette.foreground
-                    } else {
-                        palette.muted
-                    },
-                ))
-                .when(dot && !selected, |element| {
+                .gap(px(if calendar { 8.0 } else { 6.0 }))
+                .pl(px(if has_leading || calendar { 10.0 } else { 16.0 }))
+                .when(calendar && self.sidebar_hidden, |element| {
                     element.child(
-                        div()
-                            .absolute()
-                            .top(px(3.0))
-                            .right(px(6.0))
-                            .size(px(7.0))
-                            .rounded_full()
-                            .bg(rgb(SUNLIGHT))
-                            .border_2()
-                            .border_color(rgb(palette.sidebar_accent)),
+                        crate::widgets::nav_button("show-sidebar", "icons/panel-left.svg", 15.0)
+                            .debug_selector(|| "show-sidebar".into())
+                            .on_click(context.listener(|app, _, _, context| {
+                                app.set_sidebar_hidden(false, context)
+                            })),
                     )
                 })
-                .on_click(
-                    context.listener(move |app, _, _, context| app.switch_module(module, context)),
-                )
-        };
+                .when(calendar, |element| element.child(div().flex_1()))
+                .children(leading)
+                .when(!calendar, |element| {
+                    element.child(title_block(title.clone(), meta.clone()))
+                })
+                .children(controls)
+                .when_some(primary, |element, action| {
+                    element.child(self.primary_action(action, compact, context))
+                })
+                .child(self.window_controls());
 
         div()
-            .h(px(TOP_ROW))
             .flex_shrink_0()
             .flex()
+            .flex_col()
+            .child(bar)
+            .when(calendar, |element| element.child(title_row(title, meta)))
+    }
+
+    /// The primary button of the header: icon, label and shortcut, or the icon alone with a tooltip
+    /// when the window is narrow.
+    fn primary_action(
+        &self,
+        action: PrimaryAction,
+        compact: bool,
+        context: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let palette = p();
+        let PrimaryAction {
+            id,
+            icon: path,
+            label,
+            key,
+            run,
+        } = action;
+        let button = div()
+            .id(id)
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, context| {
+                context.stop_propagation()
+            })
+            .cursor_pointer()
+            .ml(px(4.0))
+            .h(px(CONTROL_HEIGHT))
+            .flex()
+            .flex_shrink_0()
             .items_center()
-            .gap_2()
-            .pl(px(10.0))
-            .pr(px(12.0))
-            .child(
-                div()
-                    .id("settings-logo")
-                    .occlude()
-                    .on_mouse_down(MouseButton::Left, |_, _, context| {
-                        context.stop_propagation()
-                    })
-                    .cursor_pointer()
-                    .relative()
-                    .size(px(30.0))
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(8.0))
-                    .when(self.settings_open, |element| {
-                        element.bg(rgb(palette.sidebar_accent))
-                    })
-                    .hover(|style| style.bg(rgb(palette.sidebar_accent)))
-                    .child(brand::mark(20.0, palette.foreground))
-                    .on_click(context.listener(|app, _, window, context| {
-                        app.open_settings("general", window, context)
-                    })),
-            )
-            .child(self.drag_filler())
-            .child(
-                div()
-                    .flex()
-                    .gap(px(2.0))
-                    .p(px(2.0))
-                    .rounded(px(10.0))
-                    .bg(rgb(palette.sidebar_accent))
-                    .child(tab(
-                        "tab-calendar",
-                        Module::Calendar,
-                        "icons/calendar.svg",
-                        false,
-                    ))
-                    .child(tab("tab-mail", Module::Mail, "icons/mail.svg", unread > 0)),
-            )
+            .justify_center()
+            .gap(px(6.0))
+            .rounded(px(RADIUS_LG))
+            .bg(rgb(palette.primary))
+            .text_size(px(13.0))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(rgb(palette.on_primary))
+            .hover(|style| style.opacity(0.9))
+            .on_click(context.listener(move |app, _, window, context| run(app, window, context)));
+
+        if compact {
+            tip(button, format!("{label} ({key})"))
+                .w(px(CONTROL_HEIGHT))
+                .child(icon(path, 13.0, palette.on_primary))
+        } else {
+            button
+                .pl(px(9.0))
+                .pr(px(6.0))
+                .child(icon(path, 13.0, palette.on_primary))
+                .child(label)
+                .child(kbd_on_primary(key))
+        }
     }
 
-    /// Empty top-row background: dragging it moves the window.
-    pub(super) fn drag_filler(&self) -> Div {
-        div()
-            .flex_1()
-            .h_full()
-            .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
+    /// Whether the header's primary action shows only its icon in a window this wide.
+    pub(super) fn header_is_compact(&self, window: &Window) -> bool {
+        f32::from(window.viewport_size().width) < COMPACT_WIDTH
     }
 
-    /// Minimise, maximise and close, floating over the content's top-right corner. On Windows the
-    /// caption hit test handles them natively, which also gives Snap layouts on maximise hover.
+    /// Minimise, maximise and close: 28 px buttons centred in the header. On Windows the caption
+    /// hit test handles them natively, which also gives Snap layouts on maximise hover; each hit
+    /// area is the full header height and the Close one reaches the window edge.
     pub(super) fn window_controls(&self) -> impl IntoElement {
         let palette = p();
         let control = |id: &'static str, path: &'static str, area: WindowControlArea| {
             let close = area == WindowControlArea::Close;
-            let element = div()
-                .id(id)
-                .w(px(46.0))
-                .h(px(40.0))
+            let group = SharedString::from(format!("{id}-group"));
+            let visual = div()
+                .size(px(CONTROL_HEIGHT))
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_color(rgb(palette.muted))
-                .hover(move |style| {
-                    if close {
-                        style.bg(rgb(0xc42b1c)).text_color(rgb(0xffffff))
-                    } else {
-                        style
-                            .bg(rgb(palette.hover))
-                            .text_color(rgb(palette.foreground))
-                    }
+                .rounded(px(RADIUS_MD))
+                .group_hover(group.clone(), move |style| {
+                    style.bg(rgb(control_hover(close, &palette).0))
                 })
                 .child(
                     svg()
                         .path(path)
-                        .size(px(14.0))
-                        .text_color(rgb(palette.muted)),
+                        .size(px(12.0))
+                        .text_color(rgb(palette.muted))
+                        .group_hover(group.clone(), move |style| {
+                            style.text_color(rgb(control_hover(close, &palette).1))
+                        }),
                 );
+            let element = div()
+                .id(id)
+                .group(group)
+                .h(px(HEADER_HEIGHT))
+                .w(px(CONTROL_HEIGHT + if close { CONTROLS_EDGE } else { 2.0 }))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .child(visual);
             #[cfg(target_os = "windows")]
             let element = element.window_control_area(area);
             #[cfg(not(target_os = "windows"))]
@@ -167,11 +284,13 @@ impl Shell {
         };
 
         div()
-            .absolute()
-            .top_0()
-            .right_0()
-            .h(px(40.0))
+            .h(px(HEADER_HEIGHT))
+            .flex_shrink_0()
             .flex()
+            .items_center()
+            .ml(px(6.0))
+            .pl(px(8.0))
+            .debug_selector(|| "window-controls".into())
             .occlude()
             .child(control(
                 "window-minimize",
@@ -190,7 +309,34 @@ impl Shell {
             ))
     }
 
-    /// Ctrl+1, Ctrl+2 and Ctrl+, from anywhere in the window. Returns whether the key was used.
+    /// A dialog is open (Settings is a page, not a dialog): module and search
+    /// shortcuts must not act under it.
+    pub(super) fn modal_open(&self) -> bool {
+        // The Settings page sits above compose and the event editor, so they are not in the way
+        // of the shortcuts there.
+        self.consent.is_some()
+            || self.dialog_open()
+            || (!self.settings_open && (self.mail.composing() || self.editor.is_some()))
+    }
+
+    /// Leaves the Settings page and returns the keyboard to the window, so shortcuts work after
+    /// the page's search field disappears.
+    pub(super) fn leave_settings(&mut self, window: &mut Window, context: &mut Context<Self>) {
+        // Setup without an account has nowhere else to go.
+        if self.settings_open && !self.setup_locked() {
+            self.close_settings();
+            self.focus.focus(window, context);
+            context.notify();
+        }
+    }
+
+    /// A text field (search, compose, editor) holds the focus, so plain keys are text.
+    pub(super) fn text_input_focused(&self, window: &Window, context: &App) -> bool {
+        self.focus.contains_focused(window, context) && !self.focus.is_focused(window)
+    }
+
+    /// Ctrl+, and Ctrl+K from anywhere in the window. Returns
+    /// whether the key was used.
     pub(super) fn shell_shortcut(
         &mut self,
         event: &KeyDownEvent,
@@ -200,13 +346,44 @@ impl Shell {
         if !event.keystroke.modifiers.control || event.keystroke.modifiers.alt {
             return false;
         }
-        match event.keystroke.key.as_str() {
-            "1" => self.switch_module(Module::Calendar, context),
-            "2" => self.switch_module(Module::Mail, context),
-            "," => self.open_settings("general", window, context),
+        let key = event.keystroke.key.as_str();
+        match key {
+            "\\" if self.module == Module::Calendar => {
+                self.set_sidebar_hidden(!self.sidebar_hidden, context)
+            }
+            "," => self.show_settings(window, context),
+            "k" if self.module == Module::Mail && !self.settings_open => {
+                self.open_search(window, context)
+            }
             _ => return false,
         }
 
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::control_hover;
+    use crate::theme::{WINDOW_CLOSE, WINDOW_CLOSE_GLYPH};
+    use core::prelude::v1::test;
+
+    #[test]
+    fn close_is_red_with_a_white_glyph_in_both_themes() {
+        for dark in [false, true] {
+            let palette = if dark {
+                crate::theme::Palette::dark()
+            } else {
+                crate::theme::Palette::light()
+            };
+            assert_eq!(
+                control_hover(true, &palette),
+                (WINDOW_CLOSE, WINDOW_CLOSE_GLYPH)
+            );
+            assert_eq!(
+                control_hover(false, &palette),
+                (palette.hover, palette.foreground)
+            );
+        }
     }
 }

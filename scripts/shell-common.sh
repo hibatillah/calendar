@@ -13,6 +13,10 @@ is_windows() {
 # GPUI builds only with the MSVC host toolchain. Name it explicitly so Git's link.exe is never picked.
 cargo_command() {
     if is_windows; then
+        # The bundled SQLCipher builds OpenSSL, which needs a Windows Perl; Git's MSYS Perl cannot do it.
+        if [[ -x /c/Strawberry/perl/bin/perl.exe ]]; then
+            PATH="/c/Strawberry/perl/bin:/c/Strawberry/c/bin:$PATH"
+        fi
         cargo +stable-x86_64-pc-windows-msvc "$@"
     else
         cargo "$@"

@@ -14,7 +14,7 @@ pub fn forwardable(argument: &str) -> bool {
                 .any(|character| character.is_whitespace() || character.is_control())
     };
     match argument {
-        "--mail" | "--settings" => true,
+        "--mail" | "--settings" | "--agenda" | "--new-event" | "--new-message" => true,
         other => {
             other.strip_prefix("--settings=").is_some_and(|page| {
                 plain(page)
@@ -208,17 +208,223 @@ pub fn tray_command(argument: &str) {
     let _ = argument;
 }
 
-pub fn agenda_bounds(context: &App) -> Bounds<Pixels> {
+/// A rectangle in one coordinate space (physical pixels on Windows): the monitor, its work area or
+/// the flyout.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Area {
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+}
+
+impl Area {
+    fn width(self) -> f32 {
+        self.right - self.left
+    }
+
+    fn height(self) -> f32 {
+        self.bottom - self.top
+    }
+}
+
+/// The screen edge the taskbar sits on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Edge {
+    Top,
+    Bottom,
+    Left,
+    Right,
+}
+
+/// The edge the work area leaves to the taskbar: the side where the monitor extends furthest past
+/// the work area. A hidden taskbar (no difference anywhere) counts as the bottom.
+pub(crate) fn taskbar_edge(monitor: Area, work: Area) -> Edge {
+    [
+        (Edge::Bottom, monitor.bottom - work.bottom),
+        (Edge::Top, work.top - monitor.top),
+        (Edge::Left, work.left - monitor.left),
+        (Edge::Right, monitor.right - work.right),
+    ]
+    .into_iter()
+    .filter(|(_, inset)| *inset > 0.0)
+    .max_by(|first, second| first.1.total_cmp(&second.1))
+    .map_or(Edge::Bottom, |(edge, _)| edge)
+}
+
+/// Where the flyout goes: against the work-area edge next to the taskbar, `gap` away from it, and
+/// level with the tray icon `anchor` along that edge, kept inside the work area.
+pub(crate) fn flyout_area(
+    work: Area,
+    edge: Edge,
+    anchor: (f32, f32),
+    width: f32,
+    height: f32,
+    gap: f32,
+) -> Area {
+    let width = width.min(work.width());
+    let height = height.min(work.height());
+    let across = |anchor: f32, start: f32, end: f32, length: f32| {
+        (anchor - length / 2.0).clamp(start, (end - length).max(start))
+    };
+    let (left, top) = match edge {
+        Edge::Bottom => (
+            across(anchor.0, work.left, work.right, width),
+            work.bottom - gap - height,
+        ),
+        Edge::Top => (
+            across(anchor.0, work.left, work.right, width),
+            work.top + gap,
+        ),
+        Edge::Left => (
+            work.left + gap,
+            across(anchor.1, work.top, work.bottom, height),
+        ),
+        Edge::Right => (
+            work.right - gap - width,
+            across(anchor.1, work.top, work.bottom, height),
+        ),
+    };
+
+    let left = left.clamp(work.left, (work.right - width).max(work.left));
+    let top = top.clamp(work.top, (work.bottom - height).max(work.top));
+
+    Area {
+        left,
+        top,
+        right: left + width,
+        bottom: top + height,
+    }
+}
+
+/// The flyout `current` resized to `height`, shrinking toward the taskbar: the edge next to it
+/// stays. With the taskbar on a side, the edge nearer to the work area's end stays, since tray
+/// icons sit at the bottom of a vertical taskbar. The result stays inside `work`.
+pub(crate) fn fit_height(current: Area, work: Area, edge: Edge, height: f32) -> Area {
+    let height = height.min(work.height());
+    let keep_top = match edge {
+        Edge::Top => true,
+        Edge::Bottom => false,
+        Edge::Left | Edge::Right => {
+            (current.top + current.bottom) / 2.0 < (work.top + work.bottom) / 2.0
+        }
+    };
+    let top = if keep_top {
+        current.top
+    } else {
+        current.bottom - height
+    }
+    .clamp(work.top, (work.bottom - height).max(work.top));
+
+    Area {
+        top,
+        bottom: top + height,
+        ..current
+    }
+}
+
+/// Width of the tray flyout (the canvas flyout is 340 wide).
+const FLYOUT_WIDTH: f32 = 340.0;
+/// The flyout opens this tall at most; `fit_flyout` then shrinks it to its content.
+pub const FLYOUT_HEIGHT: f32 = 620.0;
+/// Space between the flyout and the taskbar edge, in logical pixels.
+#[cfg(target_os = "windows")]
+const FLYOUT_GAP: f32 = 8.0;
+
+/// Gives the flyout window `height` (its laid-out content), keeping its bottom edge where it is so
+/// it stays anchored above the tray. Does nothing when the height already matches.
+pub fn fit_flyout(height: Pixels, window: &mut Window, context: &mut App) {
+    if (window.bounds().size.height - height).abs() < px(1.0) {
+        return;
+    }
+    #[cfg(all(target_os = "windows", not(test)))]
+    {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        let Ok(handle) = HasWindowHandle::window_handle(window) else {
+            return;
+        };
+        let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+            return;
+        };
+        let window_id = handle.hwnd.get();
+        let client_height = (f32::from(height) * window.scale_factor()).round() as i32;
+        // Deferred: moving the window inside a frame would re-enter GPUI's resize handling.
+        context.defer(move |_| fit_window_height(window_id, client_height));
+    }
+    #[cfg(not(all(target_os = "windows", not(test))))]
+    let _ = context;
+}
+
+#[cfg(all(target_os = "windows", not(test)))]
+fn fit_window_height(window_id: isize, client_height: i32) {
+    use windows::Win32::{
+        Foundation::{HWND, RECT},
+        Graphics::Gdi::{
+            GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+        },
+        UI::WindowsAndMessaging::{
+            GetClientRect, GetWindowRect, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos,
+        },
+    };
+    let area = |rect: RECT| Area {
+        left: rect.left as f32,
+        top: rect.top as f32,
+        right: rect.right as f32,
+        bottom: rect.bottom as f32,
+    };
+    let window = HWND(window_id as *mut _);
+    let mut outer = RECT::default();
+    let mut client = RECT::default();
+    unsafe {
+        if GetWindowRect(window, &mut outer).is_err() || GetClientRect(window, &mut client).is_err()
+        {
+            return;
+        }
+        let mut information = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+        if !GetMonitorInfoW(monitor, &mut information).as_bool() {
+            return;
+        }
+        let frame = (outer.bottom - outer.top) - (client.bottom - client.top);
+        let outer_height = client_height + frame;
+        let work = area(information.rcWork);
+        let edge = taskbar_edge(area(information.rcMonitor), work);
+        let fitted = fit_height(area(outer), work, edge, outer_height as f32);
+        if let Err(error) = SetWindowPos(
+            window,
+            None,
+            outer.left,
+            fitted.top.round() as i32,
+            outer.right - outer.left,
+            fitted.height().round() as i32,
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        ) {
+            tracing::warn!(%error, "Could not fit the tray flyout to its content");
+        }
+    }
+}
+
+/// Where the tray flyout goes. `near_cursor` puts it above the mouse, which is on the tray icon
+/// after a click; without it (the demo) it sits in the bottom-right corner of the work area.
+pub fn agenda_bounds(context: &App, near_cursor: bool) -> Bounds<Pixels> {
     #[cfg(target_os = "windows")]
-    if let Some(bounds) = windows_agenda_bounds() {
+    if near_cursor && let Some(bounds) = windows_agenda_bounds() {
         return bounds;
     }
+    let _ = near_cursor;
     let display = context.primary_display().expect("Desktop display");
     let bounds = display.visible_bounds();
-    let vertical = bounds.origin.y + bounds.size.height - px(540.0);
+    let width = px(FLYOUT_WIDTH).min(bounds.size.width);
+    let height = px(FLYOUT_HEIGHT).min(bounds.size.height);
     Bounds {
-        origin: point(bounds.origin.x + bounds.size.width - px(400.0), vertical),
-        size: size(px(380.0), px(470.0)),
+        origin: point(
+            bounds.origin.x + bounds.size.width - width - px(12.0),
+            bounds.origin.y + bounds.size.height - height - px(12.0),
+        ),
+        size: size(width, height),
     }
 }
 
@@ -254,29 +460,176 @@ fn windows_agenda_bounds() -> Option<Bounds<Pixels>> {
         )
         .ok()?;
         let scale = horizontal_dpi as f32 / 96.0;
-        let work = information.rcWork;
-        let width = 380.0_f32.min((work.right - work.left) as f32 / scale);
-        let height = 470.0_f32.min((work.bottom - work.top) as f32 / scale);
-        let horizontal = (cursor.x as f32 / scale - width / 2.0)
-            .clamp(work.left as f32 / scale, work.right as f32 / scale - width);
-        let vertical = (cursor.y as f32 / scale - height - 8.0)
-            .clamp(work.top as f32 / scale, work.bottom as f32 / scale - height);
+        let area = |rect: windows::Win32::Foundation::RECT| Area {
+            left: rect.left as f32,
+            top: rect.top as f32,
+            right: rect.right as f32,
+            bottom: rect.bottom as f32,
+        };
+        let work = area(information.rcWork);
+        let edge = taskbar_edge(area(information.rcMonitor), work);
+        let placed = flyout_area(
+            work,
+            edge,
+            (cursor.x as f32, cursor.y as f32),
+            FLYOUT_WIDTH * scale,
+            FLYOUT_HEIGHT * scale,
+            FLYOUT_GAP * scale,
+        );
         Some(Bounds::new(
-            point(px(horizontal), px(vertical)),
-            size(px(width), px(height)),
+            point(px(placed.left / scale), px(placed.top / scale)),
+            size(px(placed.width() / scale), px(placed.height() / scale)),
         ))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::forwardable;
+    use super::{Area, Edge, fit_height, flyout_area, forwardable, taskbar_edge};
+
+    const MONITOR: Area = Area {
+        left: 0.0,
+        top: 0.0,
+        right: 1920.0,
+        bottom: 1080.0,
+    };
+
+    fn work_for(edge: Edge) -> Area {
+        // A 48 px taskbar on the given edge.
+        match edge {
+            Edge::Bottom => Area {
+                bottom: 1032.0,
+                ..MONITOR
+            },
+            Edge::Top => Area {
+                top: 48.0,
+                ..MONITOR
+            },
+            Edge::Left => Area {
+                left: 48.0,
+                ..MONITOR
+            },
+            Edge::Right => Area {
+                right: 1872.0,
+                ..MONITOR
+            },
+        }
+    }
+
+    #[test]
+    fn the_taskbar_edge_is_where_the_work_area_gives_way() {
+        for edge in [Edge::Bottom, Edge::Top, Edge::Left, Edge::Right] {
+            assert_eq!(taskbar_edge(MONITOR, work_for(edge)), edge);
+        }
+        assert_eq!(taskbar_edge(MONITOR, MONITOR), Edge::Bottom, "auto-hidden");
+    }
+
+    #[test]
+    fn the_flyout_sits_against_the_taskbar_edge_level_with_the_icon() {
+        let (width, height, gap) = (340.0, 600.0, 8.0);
+        let bottom = flyout_area(
+            work_for(Edge::Bottom),
+            Edge::Bottom,
+            (1800.0, 1050.0),
+            width,
+            height,
+            gap,
+        );
+        assert_eq!(
+            (bottom.bottom, bottom.right),
+            (1024.0, 1920.0),
+            "kept inside on the right"
+        );
+        let top = flyout_area(
+            work_for(Edge::Top),
+            Edge::Top,
+            (960.0, 20.0),
+            width,
+            height,
+            gap,
+        );
+        assert_eq!((top.top, top.left), (56.0, 790.0));
+        let left = flyout_area(
+            work_for(Edge::Left),
+            Edge::Left,
+            (20.0, 1000.0),
+            width,
+            height,
+            gap,
+        );
+        assert_eq!(
+            (left.left, left.bottom),
+            (56.0, 1080.0),
+            "kept inside at the bottom"
+        );
+        let right = flyout_area(
+            work_for(Edge::Right),
+            Edge::Right,
+            (1900.0, 540.0),
+            width,
+            height,
+            gap,
+        );
+        assert_eq!((right.right, right.top), (1864.0, 240.0));
+    }
+
+    #[test]
+    fn a_small_screen_shrinks_the_flyout_to_the_work_area() {
+        let work = Area {
+            left: 0.0,
+            top: 0.0,
+            right: 300.0,
+            bottom: 400.0,
+        };
+        let placed = flyout_area(work, Edge::Bottom, (150.0, 390.0), 340.0, 620.0, 8.0);
+        assert_eq!(
+            (placed.width(), placed.height(), placed.top),
+            (300.0, 400.0, 0.0)
+        );
+    }
+
+    #[test]
+    fn fitting_the_height_keeps_the_edge_next_to_the_taskbar() {
+        let current = |top: f32, bottom: f32| Area {
+            left: 100.0,
+            top,
+            right: 440.0,
+            bottom,
+        };
+        let bottom = fit_height(
+            current(400.0, 1024.0),
+            work_for(Edge::Bottom),
+            Edge::Bottom,
+            300.0,
+        );
+        assert_eq!((bottom.top, bottom.bottom), (724.0, 1024.0));
+        let top = fit_height(current(56.0, 680.0), work_for(Edge::Top), Edge::Top, 300.0);
+        assert_eq!((top.top, top.bottom), (56.0, 356.0));
+        let left_low = fit_height(
+            current(400.0, 1000.0),
+            work_for(Edge::Left),
+            Edge::Left,
+            300.0,
+        );
+        assert_eq!((left_low.top, left_low.bottom), (700.0, 1000.0));
+        let right_high = fit_height(
+            current(60.0, 400.0),
+            work_for(Edge::Right),
+            Edge::Right,
+            200.0,
+        );
+        assert_eq!((right_high.top, right_high.bottom), (60.0, 260.0));
+        assert_eq!(bottom.left, 100.0, "the width and left edge do not move");
+    }
 
     #[test]
     fn only_requests_the_tray_itself_sends_are_forwarded() {
         for accepted in [
             "--mail",
             "--settings",
+            "--agenda",
+            "--new-event",
+            "--new-message",
             "--settings=google",
             "--settings=account:abc-1",
             "--mail-message=gmail:account:abc",
@@ -286,8 +639,8 @@ mod tests {
         for rejected in [
             "",
             "--demo",
-            "--agenda",
             "--first-run",
+            "--new-event=x",
             "--mail-message=",
             "--mail-message=a b",
             "--settings=../x",

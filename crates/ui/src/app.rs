@@ -17,6 +17,7 @@ mod delete_confirm;
 mod details;
 mod editor;
 mod form_place;
+mod form_time;
 mod gestures;
 mod mailbox;
 mod modules;
@@ -206,6 +207,7 @@ pub struct Shell {
     form_dock: Option<form_place::Side>,
     form_drag: Option<form_place::FormDrag>,
     form_origin: std::cell::Cell<(f32, f32)>,
+    form_height: std::rc::Rc<std::cell::Cell<f32>>,
     event_anchor: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     /// The right-click menu of an event, with the pointer position it opened at.
     event_menu: Option<details::EventMenu>,
@@ -368,6 +370,7 @@ impl Shell {
             form_dock: None,
             form_drag: None,
             form_origin: Default::default(),
+            form_height: Default::default(),
             event_anchor: Default::default(),
             event_menu: None,
             timezone,

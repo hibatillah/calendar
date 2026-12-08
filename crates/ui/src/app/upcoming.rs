@@ -218,8 +218,6 @@ impl Shell {
         else {
             return;
         };
-        let now = Utc::now().with_timezone(&self.timezone);
-        let minute = ((now.hour() + 1) * 60).min(22 * 60);
         let Some(color) = self
             .writable_calendars()
             .find(|calendar| calendar.key == key)
@@ -230,11 +228,12 @@ impl Shell {
             context.notify();
             return;
         };
-        match self.draft(now.date_naive(), minute, 60) {
+        let (date, minute) = self.new_event_slot();
+        match self.draft(date, minute, 30) {
             Ok(mut draft) => {
                 draft.calendar_id = key;
                 draft.color = color;
-                self.open_editor(draft, true, window, context);
+                self.show_draft(draft, window, context);
             }
             Err(reason) => {
                 self.write_notice = Some(reason);

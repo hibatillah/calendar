@@ -869,45 +869,6 @@ pub fn field_shell(
         .child(div().w_full().child(input))
 }
 
-/// An editor text field in the canvas style: no border or fill until the pointer is over it, a
-/// raised fill on hover and a raised fill with an accent border while it has focus. `large` is
-/// the 16 px title (36 px tall), otherwise the text is 12.5 px in a 28 px row.
-pub fn flat_field(
-    id: impl Into<ElementId>,
-    state: &Entity<gpui_kit::component::input::InputState>,
-    large: bool,
-    context: &App,
-) -> Stateful<Div> {
-    use gpui_kit::component::{Sizable, Size};
-    let palette = p();
-    let text_size = if large { 16.0 } else { 12.5 };
-    // A custom input size draws its text at 0.875 of the size and pads it 8 px.
-    let input = gpui_kit::component::input::Input::new(state)
-        .appearance(false)
-        .with_size(Size::Size(px(text_size / 0.875)));
-
-    div()
-        .id(id)
-        .track_focus(&state.read(context).focus_handle(context))
-        .w_full()
-        .h(px(if large { 36.0 } else { 28.0 }))
-        .px(px(2.0))
-        .flex()
-        .items_center()
-        .rounded(px(crate::theme::RADIUS_MD))
-        .border_1()
-        .border_color(transparent_black())
-        .text_size(px(text_size))
-        .when(large, |element| element.font_weight(FontWeight::MEDIUM))
-        .hover(|style| style.bg(rgb(palette.hover)))
-        .focus(|style| {
-            style
-                .bg(rgb(palette.hover))
-                .border_color(rgb(palette.accent).opacity(0.6))
-        })
-        .child(div().w_full().child(input))
-}
-
 /// Keeps a scrolled overlay's wheel and presses away from the content below it.
 pub fn isolate(element: Stateful<Div>) -> Stateful<Div> {
     element

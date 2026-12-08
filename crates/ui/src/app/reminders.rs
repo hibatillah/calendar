@@ -223,7 +223,7 @@ impl Shell {
         let shown = self.form_reminder_minutes(form, &editor.calendar_key);
         let follows = form.own.is_none();
         let can_add = shown.len() < MAX_REMINDER_OVERRIDES;
-        let row_height = 32.0;
+        let row_height = 30.0;
 
         div()
             .id("editor-reminders")
@@ -237,11 +237,19 @@ impl Shell {
                     .id(SharedString::from(format!("reminder-{minutes}")))
                     .debug_selector(move || format!("reminder-{minutes}"))
                     .h(px(row_height))
-                    .px(px(10.0))
+                    .pl(px(12.0))
+                    .pr(px(10.0))
                     .flex()
                     .items_center()
-                    .gap(px(14.0))
-                    .child(icon("icons/bell.svg", 16.0, palette.muted))
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .w(px(16.0))
+                            .flex_shrink_0()
+                            .flex()
+                            .justify_center()
+                            .child(icon("icons/bell.svg", 14.0, palette.muted)),
+                    )
                     .child(div().flex_1().child(reminder_label(minutes)))
                     .child(
                         tip(
@@ -266,12 +274,13 @@ impl Shell {
                 element.child(
                     div()
                         .h(px(row_height))
-                        .px(px(10.0))
+                        .pl(px(12.0))
+                        .pr(px(10.0))
                         .flex()
                         .items_center()
-                        .gap(px(14.0))
+                        .gap(px(6.0))
                         .text_color(rgb(palette.muted))
-                        .child(icon("icons/bell.svg", 16.0, palette.muted))
+                        .child(icon("icons/bell.svg", 14.0, palette.muted))
                         .child("No reminders"),
                 )
             })
@@ -280,9 +289,9 @@ impl Shell {
                     div()
                         .id("reminders-follow-defaults")
                         .debug_selector(|| "reminders-follow-defaults".into())
-                        .px(px(10.0))
-                        .pl(px(40.0))
-                        .text_size(px(11.5))
+                        .pr(px(10.0))
+                        .pl(px(34.0))
+                        .text_size(px(11.0))
                         .text_color(rgb(palette.muted))
                         .child("Follows the calendar's defaults"),
                 )
@@ -293,15 +302,16 @@ impl Shell {
                         .id("reminder-add")
                         .debug_selector(|| "reminder-add".into())
                         .h(px(row_height))
-                        .px(px(10.0))
+                        .pl(px(12.0))
+                        .pr(px(10.0))
                         .flex()
                         .items_center()
-                        .gap(px(14.0))
+                        .gap(px(6.0))
                         .rounded(px(RADIUS_MD))
                         .cursor_pointer()
                         .text_color(rgb(palette.muted))
                         .hover(|style| style.bg(rgb(palette.hover)))
-                        .child(icon("icons/plus.svg", 16.0, palette.muted))
+                        .child(icon("icons/plus.svg", 14.0, palette.muted))
                         .child("Add reminder")
                         .on_click(context.listener(|app, _, _, context| {
                             if let Some(editor) = &mut app.editor {

@@ -1,52 +1,90 @@
 name: Release
+
 on:
   push:
-    branches: [main]
+    tags: ["v*"]
+
 permissions:
-  contents: read
-concurrency:
-  group: release-${{ github.sha }}
-  cancel-in-progress: false
+  contents: write
+
 jobs:
-  desktop:
-    uses: ./.github/workflows/ci.yml
-    secrets: inherit
-  publish:
-    needs: [desktop]
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: write
+  release:
+    name: Release (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
         with:
-          name: brief-windows-x64-${{ github.sha }}
-          path: release-assets
-      - name: Prepare checksums
-        shell: bash
+          fetch-depth: 0
+      - name: Verify the tagged commit is on main
         run: |
-          set -euo pipefail
-          cd release-assets
-          test -s brief-windows-x64.zip
-          test -s brief-windows-x64.msi
-          sha256sum calendar-* > SHA256SUMS.txt
-      - name: Publish preview release
+          git fetch origin main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::Tag $GITHUB_REF_NAME is not on main. Merge to main first, then tag."
+            exit 1
+          fi
+      - name: Verify tag matches the workspace version
+        id: version
+        run: |
+          # Read `version` from the [workspace.package] table.
+          workspace_version="$(awk '/^\[/{in_table = ($0 == "[workspace.package]")} in_table && /^version[[:space:]]*=/{gsub(/[" ]/, "", $0); sub(/^version=/, "", $0); print; exit}' Cargo.toml)"
+          if [ -z "$workspace_version" ]; then
+            echo "::error::Could not read the workspace version from Cargo.toml."
+            exit 1
+          fi
+          tag_base="${GITHUB_REF_NAME%%-*}"
+          if [ "$tag_base" != "v$workspace_version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match workspace version $workspace_version (expected v$workspace_version)."
+            exit 1
+          fi
+          echo "msi_version=${tag_base#v}" >> "$GITHUB_OUTPUT"
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows-release
+      - name: Format
+        run: bash scripts/cargo.sh fmt --all -- --check
+      - name: Tests including GPUI interactions
+        run: bash scripts/cargo.sh test --locked --workspace --features brief-ui/ui-tests
+      - name: Clippy
+        run: bash scripts/cargo.sh clippy --locked --workspace --all-targets --features brief-ui/ui-tests -- -D warnings
+      - name: Build release and package portable application
+        run: bash scripts/package-windows.sh
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Install WiX
+        run: |
+          dotnet tool install --global wix --version 6.0.2
+          wix extension add --global WixToolset.UI.wixext/6.0.2
+          wix extension add --global WixToolset.Util.wixext/6.0.2
+      - name: Build MSI installer
+        run: bash scripts/package-msi.sh --version "${{ steps.version.outputs.msi_version }}"
+      - name: Verify install and uninstall
+        run: bash scripts/test-msi.sh
+      - name: Write checksums
+        run: |
+          cd dist
+          sha256sum brief-windows-x64.zip brief-windows-x64.msi > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: windows-installer-logs-${{ github.sha }}
+          path: dist/msi-*.log
+      - name: Create GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: preview-${{ github.run_number }}
-        shell: bash
         run: |
-          set -euo pipefail
-          if gh release view "$RELEASE_TAG" --json isDraft --jq '.isDraft' > release-state.txt 2>/dev/null; then
-            if [ "$(cat release-state.txt)" = "false" ]; then
-              echo "Release already published; leaving assets unchanged."
-              exit 0
-            fi
-          else
-            gh release create "$RELEASE_TAG" --target "$GITHUB_SHA" --draft --prerelease \
-              --title "Brief preview ${GITHUB_RUN_NUMBER}" --generate-notes \
-              --notes "Development preview for Windows. Unsigned. See docs/google.md for Google sign-in."
-          fi
-          gh release upload "$RELEASE_TAG" release-assets/* --clobber
-          gh release edit "$RELEASE_TAG" --draft=false --prerelease
+          prerelease_flag=""
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then prerelease_flag="--prerelease"; fi
+          gh release create "$GITHUB_REF_NAME" \
+            dist/brief-windows-x64.zip dist/brief-windows-x64.msi dist/SHA256SUMS.txt \
+            --verify-tag \
+            --title "Brief $GITHUB_REF_NAME" \
+            --generate-notes \
+            $prerelease_flag

@@ -109,7 +109,7 @@ GPUI tests run against a test window, without operating your desktop. Native app
 
 ## Packaging and CI
 
-GitHub Actions runs shell checks and Rust checks (format, tests including GPUI interactions, Clippy) on Windows for every pull request. PRs into `main` also build the release executable, a portable ZIP and an MSI, then install and uninstall the MSI on the disposable runner. The result is uploaded as `brief-windows-x64-<commit>` for 14 days.
+GitHub Actions runs shell checks and Rust checks (format, tests including GPUI interactions, Clippy) on Windows for every pull request and every push to `main`. Pushes and PRs into `main` also build the release executable, a portable ZIP and an MSI, then install and uninstall the MSI on the disposable runner. The result is uploaded as `brief-windows-x64-<commit>` for 14 days.
 
 The MSI installs `brief.exe` and `brief-ui.exe` side by side in Program Files (the tray starts the window from its own folder), creates Start-menu and desktop shortcuts that run `Run-Brief.cmd` (starts the tray, then opens the window; a second copy of either exits or focuses the first), and registers with Windows Settings → Apps. Install, upgrade and uninstall close a running tray or window first (WiX `CloseApplication`). Start with Windows is a per-user Run value written by the tray when the preference is on; an uninstall leaves that value behind (turn the preference off first), and it then points at a missing file, which Windows ignores. The Start-menu shortcut carries the AppUserModelID `app.brief.Brief` that Windows needs to show the tray's toasts. Data lives under `%LOCALAPPDATA%\Brief` (cache, `cache.key`, `preferences.json`, logs); uninstall preserves it and the Credential Manager entries, so disconnect accounts in Settings first to revoke access. The portable ZIP holds the same two executables and runs with `Run-Brief.cmd`. Both are unsigned previews and contain no calendar cache.
 
@@ -117,7 +117,11 @@ Google sign-in uses the user's own OAuth client, entered in Settings > Google ac
 
 MSI authoring is in `installer/windows/Brief.wxs`. Install .NET SDK 8, then `dotnet tool install --global wix --version 6.0.2` and `wix extension add --global WixToolset.UI.wixext/6.0.2` and `wix extension add --global WixToolset.Util.wixext/6.0.2`. After building the executable, run `bash scripts/package-windows.sh` and `bash scripts/package-msi.sh --version 1.10.1`. Use increasing three-part MSI versions for upgrades; CI derives its version from UTC year/month/minute-of-month. `scripts/test-msi.sh` installs and uninstalls only in disposable CI runners.
 
-Every push to `main` runs `.github/workflows/release.yml`, which reuses CI at the merged commit , then publishes a draft GitHub Release (`preview-<run number>`) with the ZIP, MSI and `SHA256SUMS.txt` and marks it as a prerelease. Release notes use GitHub's generated PR notes and `.github/release.yml` categories.
+CI also runs on every push to `main`, so direct merges are checked.
+
+To release, bump `version` in the root `Cargo.toml`, merge to `main`, then run `git tag vX.Y.Z && git push origin vX.Y.Z`. `.github/workflows/release.yml` runs on the tag. It fails unless the commit is on `main` and the tag equals `v<workspace version>`. It then runs fmt, tests and Clippy, builds the ZIP and MSI, tests the MSI, and creates a GitHub Release with both files and `SHA256SUMS.txt`. A suffix such as `v0.2.0-beta.1` makes a pre-release (the MSI version is still `0.2.0`). Release notes use GitHub's generated notes and the `.github/release.yml` categories.
+
+The MSI version comes from the tag, so an installed local dev build (1.12.x) must be uninstalled before installing a 0.x release; Windows Installer treats it as a downgrade.
 
 ## Agent instructions
 

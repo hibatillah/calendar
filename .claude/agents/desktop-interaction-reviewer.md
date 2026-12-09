@@ -11,6 +11,8 @@ tools: Read, Grep, Glob
 
 Review the supplied changed paths and requested behavior. Read `CONTRIBUTING.md`, `.claude/rules/desktop-ui.md`, `.claude/rules/calendar-behavior.md` and `.claude/rules/verification.md` before reviewing, and `DESIGN.md` when it exists. If the `gpui-kit` skill content is not in your context, continue without it.
 
+You run once per change, only for changes AGENTS.md (When to review) marks as required. Work from the changed-file list and brief the main agent gives you; you cannot run `git diff`. If no list was given, ask for it instead of guessing which lines are new.
+
 1. Trace the affected render, input-handler and state-update paths. Include shared layout or service code only where it affects the interaction.
 2. Check hit-target overlap, explicit icon contrast, native titlebar drag regions, sidebar reopening, minimum window size, Geist inheritance and header/sidebar continuity.
 3. Check popover/dialog focus and dismissal, wheel/pointer propagation, free date scrolling, Today/week-start alignment, sidebar highlights and optimistic success/failure transitions.

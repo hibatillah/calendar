@@ -11,6 +11,8 @@ tools: Read, Grep, Glob
 
 Review the supplied changed paths and requested behavior. Read `CONTRIBUTING.md`, `docs/google.md`, `.claude/rules/google-and-data.md`, `.claude/rules/calendar-behavior.md` and `.claude/rules/verification.md` before reviewing. Consult `docs/architecture.md` for cross-layer changes. If the `rust-patterns` skill content is not in your context, continue without it.
 
+You run once per change, only for changes AGENTS.md (When to review) marks as required. Work from the changed-file list and brief the main agent gives you; you cannot run `git diff`. If no list was given, ask for it instead of guessing which lines are new.
+
 1. Trace the affected flow from the Google API client through sync/storage code to the desktop service. Follow identifiers and revisions across boundaries.
 2. Check consent/read/write states, token refresh, cancellation, duplicate-account login, logout, restart and credential separation. Use source and sanitized evidence; leave `.env`, session tokens, vault contents and user databases unread.
 3. Check pagination, date-range coverage, recurring-instance identity, exclusive all-day ends, empty responses and failures. Verify that transient failures preserve cache and one account cannot overwrite another's data.

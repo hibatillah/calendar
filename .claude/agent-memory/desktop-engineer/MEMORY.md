@@ -4,7 +4,7 @@
 - [Settings dialog and polish](project_settings_dialog_and_calendar_polish.md) — Settings is a dialog; where pieces live; what is undone
 - [Pass 4 review fixes](pass4_review_findings.md) — layering, resize-in-tests, selector tricks, tray key hashing
 - [Pass 6 Notion panel/form](project_pass6_notion_panel_form.md) — events panel, anchored form drag, occlude vs mouse events, capture denied
-- [Pass 5 rail removed](project_pass5_rail_removed_mail_frozen.md) — no rail, Mail frozen, 268 px sidebar, flyout Calendar only
+- [Pass 5 rail removed](project_pass5_rail_removed_mail_frozen.md) — no rail, Mail deleted (Dec 2026), flyout Calendar only
 - [Pass 7 event sheet and zones](project_pass7_event_sheet_zones.md) — EventSheet, snap zones + spring, test-window resize quirk, python/cp1252 trap
 - [Cargo target location](feedback_cargo_target_location.md) — target dirs go under C:\Users\hibat\code\cal-target-<name>
 - [Tray flyout white block](project_tray_flyout_white_block.md) — root cause (resize after first snapshot, no redraw) and the fixed-height design

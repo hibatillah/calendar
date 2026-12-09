@@ -3,3 +3,5 @@
 - [Upcoming events list](project_upcoming_events.md) — on-demand 5-year read of one calendar, own tables, dirty-on-write, test pitfalls
 - [SQLCipher](project_sqlcipher_blocker.md) — builds on this host now (2026-12-07); workspace test run covers the encrypted path
 - [Event fields design](project_event_fields.md) — guests/repeat/Meet/move API: masters never cached, move is its own write, what is unverified
+- [Account avatars](project_account_avatars.md) — photo URL/bytes storage, `Snapshot::account_avatar`, what the UI must wire, unverified bits
+- [Mail removed](project_mail_removed.md) — Mail/Gmail deleted 2026-12-09; cache table drop and AccessWouldShrink stay on purpose

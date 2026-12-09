@@ -37,6 +37,8 @@ CONTRIBUTING.md, docs/architecture.md, docs/google.md, and the files in .claude/
 - The report has a Memory line: any new dependency or feature, any timer or thread, and the state the owner must measure (window open, in the tray, after a sync).
 - Code the change leaves unused is deleted.
 
+When the main agent sends you review findings, fix each one in the same pass with a regression test, rerun the checks and report per finding. Say so plainly when you disagree with a finding instead of skipping it.
+
 Never commit, log tokens, client secrets or event bodies, or claim live Google behavior without a real-account run.
 
 Report: files changed and why; checks run; what is verified only against fakes; the Memory line; steps that need the owner (consent, client id, a Windows run).

@@ -4,20 +4,19 @@ Keep identifiers explicit: `event_id`, `calendar_id`, `operation_id`. Use Rust f
 
 After the initial repository bootstrap, make every change on a feature branch and open a pull request into `main`. Let CI finish and resolve failures before merging. Do not push changes directly to `main`. Creating a PR does not authorize merging it.
 
-Brief is a Windows-only desktop app (Calendar and Mail) that talks to Google directly. There is no backend, web or mobile client. See [architecture](docs/architecture.md) for the layout. Sync and event writes are tested against fakes only; live behavior with a real Google account is not yet verified.
+Brief is a Windows-only Google Calendar desktop app that talks to Google directly. There is no backend, web or mobile client. See [architecture](docs/architecture.md) for the layout. Sync and event writes are tested against fakes only; live behavior with a real Google account is not yet verified.
 
 ## Where changes belong
 
 - `crates/model`: shared account, module and colour types, the Google event colour palette and the calendar preference rules (extra zones, default calendar, reminders). No GUI, HTTP or storage.
 - `crates/calendar`: domain types, validation and time rules, plus `layout` (pure event placement and overlapping columns). No GUI, HTTP or database dependency.
-- `crates/mail`: mail domain: message summaries, folders, the reader render model (blocks and spans, never raw HTML), list/search rules, the HTML/plain-text body reader, header decoding and the RFC 5322 message builder. No GUI, HTTP or storage.
 - `crates/platform`: data folder, settings file, `calendar-preferences.json` (read by the tray, written by the window's service), local logger, instance mutexes, the credential vault (Windows Credential Manager, in-memory stand-in elsewhere), the DPAPI cache key and the rules of the one-time data migration. Keep Windows code behind target gates.
-- `crates/ui/src/app.rs`: the root `Shell` (module switch, Settings dialog, first-launch setup); `crates/ui/src/app/`: one file per part (chrome, sidebar, settings, accounts, setup, mailbox, compose, calendar views, zones, colours, delete confirmation, editor, gestures, writes). `crates/ui/src/mail/`: mail view state and the `MailSource` trait. `theme.rs`: Monochrome palette; `widgets.rs`: shared elements; `demo.rs`: sample data for `--demo`.
-- `crates/tray`: the always-running `brief.exe` (tray icon, menu, idle Calendar and Gmail sync, reminder and new-mail toasts, the Start with Windows entry, quit on request). No GPUI. It starts the UI process, reads the cache and the few preference fields it needs.
+- `crates/ui/src/app.rs`: the root `Shell` (Settings dialog, first-launch setup); `crates/ui/src/app/`: one file per part (chrome, sidebar, settings, accounts, setup, calendar views, zones, colours, delete confirmation, event sheet, command bar, gestures, writes). `theme.rs`: Monochrome palette; `widgets.rs`: shared elements; `demo.rs`: sample data for `--demo`.
+- `crates/tray`: the always-running `brief.exe` (tray icon, menu, idle Calendar sync, reminder toasts, the Start with Windows entry, quit on request). No GPUI. It starts the UI process, reads the cache and the few preference fields it needs.
 - `crates/ui/src/platform.rs`: window placement and focusing an existing window. Keep Windows imports behind target gates.
 - `crates/ui/src/service.rs` and `service/`: bridge between the UI and background work (commands, sync thread, sign-in and disconnect threads, snapshots). Network, database and credential-vault work never runs on the UI thread. Tests use an in-memory cache, a fake HTTP server and a test-owned Credential Manager service.
 - `crates/platform/src/logging.rs`: local file logger shared by both processes. Nothing is sent anywhere except to Google.
-- `crates/google`: Google OAuth (PKCE, loopback, incremental Gmail consent), token refresh, Calendar and Gmail REST clients and the mapping to core and mail models. Blocking HTTP; no GUI, storage or async runtime. Tests use a local fake HTTP server.
+- `crates/google`: Google OAuth (PKCE, loopback), token refresh, the Calendar REST client and the mapping to core models. Blocking HTTP; no GUI, storage or async runtime. Tests use a local fake HTTP server.
 - `crates/sync`: SQLite cache (optionally SQLCipher), sync tokens and history ids, write and send journals, sync engine, poll schedule and the legacy-data import. Blocking; no GUI or async runtime. Tests use in-memory or temporary SQLite, a fake HTTP server and test-owned Credential Manager services. All storage code lives here.
 
 ## Testing
@@ -26,13 +25,13 @@ Use ordinary Rust tests for calendar mathematics and `#[gpui::test]` with `TestA
 
 Add cases for behavior that can lose or misplace time: overlap clusters, midnight, leap dates, DST gaps/repeated hours, stale writes and repeated operation IDs. Test requested behavior rather than implementation details.
 
-The tray flyout needs these manual checks at 100 %, 125 % and 150 % display scaling, with the icon in the overflow area and pinned to the taskbar, and a taskbar on each edge: a left click shows the flyout next to the icon with the sample or real events and unread mail, a click elsewhere closes it, a right click shows the menu, and neither ends the tray. Only 125 % with the icon in the overflow area and pinned was checked.
+The tray flyout needs these manual checks at 100 %, 125 % and 150 % display scaling, with the icon in the overflow area and pinned to the taskbar, and a taskbar on each edge: a left click shows the flyout next to the icon with the sample or real events, a click elsewhere closes it, a right click shows the menu, and neither ends the tray. Only 125 % with the icon in the overflow area and pinned was checked.
 
-Toasts, Start with Windows and close-to-tray need these manual checks on Windows (none done yet): an event 10 minutes away toasts once, not again after quitting and restarting `brief.exe`; with the window closed a new Inbox mail toasts with sender and subject, and a click opens that message; the toast shows the Brief name and icon both from the installed shortcut and from a build run out of a folder; the Run value appears and disappears with the preference and starts only the tray at sign-in; closing the window with *Keep running in the tray* on leaves the tray icon, and off removes it; the tray's agenda popup closing never removes the tray.
+Toasts, Start with Windows and close-to-tray need these manual checks on Windows (none done yet): an event 10 minutes away toasts once, not again after quitting and restarting `brief.exe`; a click on a reminder toast opens the window; the toast shows the Brief name and icon both from the installed shortcut and from a build run out of a folder; the Run value appears and disappears with the preference and starts only the tray at sign-in; closing the window with *Keep running in the tray* on leaves the tray icon, and off removes it; the tray's agenda popup closing never removes the tray.
 
 Before declaring native UI work verified, check opaque header/sidebar colors, minimize/maximize/restore, resized layouts, drag/resize cancellation, offline event viewing, and tray activation/quit. Compilation and headless tests do not prove native appearance.
 
-Event writes need these manual checks with a real account (none done yet): create by dragging an empty slot and with New; edit and delete from the popover; drag to move and resize (placement stays while saving, returns on failure, offline attempt shows the reason); a read-only calendar and a birthday refuse edits; one occurrence of a recurring event can be edited; popover and form scroll without moving the timeline and their buttons are clickable at 1050 x 680; date and time fields align with the grid; a write cut off by quitting shows as pending after restart.
+Event writes need these manual checks with a real account (none done yet): create by dragging an empty slot and with New; edit and delete from the event sheet; drag to move and resize (placement stays while saving, returns on failure, offline attempt shows the reason); a read-only calendar and a birthday refuse edits; one occurrence of a recurring event can be edited; the event sheet and its pickers scroll without moving the timeline, stay inside the grid and keep their buttons clickable at 960 x 600; date and time fields align with the grid; a write cut off by quitting shows as pending after restart.
 
 ## Logs and privacy
 
@@ -53,11 +52,10 @@ Rust and GPUI for the app, SQLite for the local cache, Cargo for builds. See [ar
 ```text
 calendar/
 |-- crates/
-|   |-- ui/               GPUI app: Calendar, Mail, Settings (brief-ui.exe)
+|   |-- ui/               GPUI app: Calendar, Settings (brief-ui.exe)
 |   |-- tray/             tray icon, menu, idle sync and toasts (brief.exe)
 |   |-- calendar/         Event and time rules, event layout
-|   |-- mail/             Mail domain and render model
-|   |-- model/            Shared account and module types
+|   |-- model/            Shared account, colour and preference types
 |   |-- platform/         Paths, settings, logging, instances, credential vault
 |   |-- google/           Google OAuth, Calendar REST client, mapping
 |   `-- sync/             SQLite cache, sync engine and schedule

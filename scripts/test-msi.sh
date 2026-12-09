@@ -10,9 +10,13 @@ if [[ "${CI:-}" != "true" ]]; then
 fi
 
 installer="$(cygpath -w "$PWD/dist/brief-windows-x64.msi")"
-installation_directory="$(cygpath -u "$PROGRAMFILES")/Brief"
-menu_directory="$(cygpath -u "$PROGRAMDATA")/Microsoft/Windows/Start Menu/Programs/Brief"
-data_directory="$(cygpath -u "$LOCALAPPDATA")/Brief"
+# Git Bash keeps the Windows spelling of these names, which differs between runner images.
+program_files="${PROGRAMFILES:-${ProgramFiles:-C:/Program Files}}"
+program_data="${PROGRAMDATA:-${ProgramData:-C:/ProgramData}}"
+local_app_data="${LOCALAPPDATA:-${LocalAppData:?LOCALAPPDATA is not set}}"
+installation_directory="$(cygpath -u "$program_files")/Brief"
+menu_directory="$(cygpath -u "$program_data")/Microsoft/Windows/Start Menu/Programs/Brief"
+data_directory="$(cygpath -u "$local_app_data")/Brief"
 preserved_file="$data_directory/installer-smoke-test.txt"
 installed=false
 

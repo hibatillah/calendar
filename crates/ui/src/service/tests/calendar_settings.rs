@@ -591,8 +591,11 @@ fn extra_zones_are_validated_at_once_saved_to_disk_and_published() {
             && snapshot.extras.extra_zones[0].zone_id == "America/New_York"
     });
     assert_eq!(snapshot.extras.extra_zones[0].label, "Office");
-    // The same file is what a restarted app (and the tray) reads.
-    let saved = brief_platform::calendar_preferences::load_from(&directory).unwrap();
+    // The same file is what a restarted app (and the tray) reads. Every edit saves on its own
+    // thread and a snapshot may carry newer choices than the file holds yet, so wait for the file.
+    let saved = wait_for_saved(&directory, |saved| {
+        saved.extra_zones == snapshot.extras.extra_zones
+    });
     assert_eq!(saved.extra_zones, snapshot.extras.extra_zones);
     let restarted = Inner::new(
         None,

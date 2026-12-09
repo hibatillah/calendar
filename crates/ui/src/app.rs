@@ -86,6 +86,10 @@ pub struct Launch {
     pub reconnect: bool,
     /// Demo only: no account is connected yet.
     pub empty: bool,
+    /// Demo only, with `--agenda`: nothing left today, tomorrow has events.
+    pub quiet: bool,
+    /// Demo only, with `--agenda`: no account is signed in (the flyout offers Connect Google).
+    pub signed_out: bool,
     /// Demo only, for reviewing Calendar states: the month view, the details popover of the
     /// first event on the selected week's third day, its editor and the event context menu.
     pub calendar_month: bool,

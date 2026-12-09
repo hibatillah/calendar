@@ -90,6 +90,11 @@ fn full_sync_paginates_and_incremental_sync_sends_only_the_token() {
     assert_eq!(full.next_sync_token, "sync-1");
     let first = fake.requests.lock().unwrap().remove(0);
     assert_eq!(first.query("singleEvents").as_deref(), Some("true"));
+    let fields = first.query("fields").unwrap();
+    assert!(
+        fields.contains("comment,additionalGuests"),
+        "a guest's note and extra people are read, so a patch can echo them"
+    );
     assert_eq!(
         first.query("timeMin").as_deref(),
         Some("2026-09-01T00:00:00Z")
@@ -283,7 +288,13 @@ fn create_is_retry_safe_and_patch_uses_if_match() {
     let calendar = test_calendar("cal", "owner");
 
     let created = google
-        .create_event("t", &calendar, &draft(), None, "operation-1")
+        .create_event(
+            "t",
+            &calendar,
+            &draft(),
+            &EventParts::default(),
+            "operation-1",
+        )
         .unwrap();
     assert_eq!(created.etag, "v1");
     assert_eq!(created.operation_id.as_deref(), Some("operation-1"));
@@ -295,12 +306,24 @@ fn create_is_retry_safe_and_patch_uses_if_match() {
 
     // Unknown outcome, same operation: 409 is reconciled to the event the first attempt created.
     let retried = google
-        .create_event("t", &calendar, &draft(), None, "operation-1")
+        .create_event(
+            "t",
+            &calendar,
+            &draft(),
+            &EventParts::default(),
+            "operation-1",
+        )
         .unwrap();
     assert_eq!(retried, created);
     assert_eq!(
         google
-            .create_event("t", &calendar, &draft(), None, "operation-2")
+            .create_event(
+                "t",
+                &calendar,
+                &draft(),
+                &EventParts::default(),
+                "operation-2"
+            )
             .err(),
         Some(Error::Conflict)
     );
@@ -308,7 +331,14 @@ fn create_is_retry_safe_and_patch_uses_if_match() {
     let mut edit = created.event.clone();
     edit.title = "Renamed".into();
     let updated = google
-        .update_event("t", &calendar, &edit, None, "v1", "operation-3", true)
+        .update_event(
+            "t",
+            &calendar,
+            &edit,
+            &EventParts::default(),
+            "v1",
+            "operation-3",
+        )
         .unwrap();
     assert_eq!(
         (updated.event.title.as_str(), updated.etag.as_str()),
@@ -318,7 +348,14 @@ fn create_is_retry_safe_and_patch_uses_if_match() {
 
     // The patch went out with the ETag the caller read.
     let again = google
-        .update_event("t", &calendar, &edit, None, "v2", "operation-4", true)
+        .update_event(
+            "t",
+            &calendar,
+            &edit,
+            &EventParts::default(),
+            "v2",
+            "operation-4",
+        )
         .unwrap();
     assert_eq!(again.etag, "v3");
     assert_eq!(fake.last().header("if-match"), Some("v2"));
@@ -362,7 +399,16 @@ fn reminders_ride_on_create_and_patch_and_a_patch_without_them_keeps_them() {
     let own = EventReminders::Custom(vec![reminder(30), reminder(5)]);
 
     let created = google
-        .create_event("t", &calendar, &draft(), Some(&own), "operation-1")
+        .create_event(
+            "t",
+            &calendar,
+            &draft(),
+            &EventParts {
+                reminders: Some(&own),
+                ..EventParts::default()
+            },
+            "operation-1",
+        )
         .unwrap();
     let sent: Value = serde_json::from_str(&fake.last().body).unwrap();
     assert_eq!(sent["reminders"]["useDefault"], false);
@@ -371,14 +417,30 @@ fn reminders_ride_on_create_and_patch_and_a_patch_without_them_keeps_them() {
 
     // A retry of the same operation returns what the first attempt created, reminders included.
     let retried = google
-        .create_event("t", &calendar, &draft(), Some(&own), "operation-1")
+        .create_event(
+            "t",
+            &calendar,
+            &draft(),
+            &EventParts {
+                reminders: Some(&own),
+                ..EventParts::default()
+            },
+            "operation-1",
+        )
         .unwrap();
     assert_eq!(retried.reminders.as_ref(), Some(&own));
 
     let mut edit = created.event.clone();
     edit.title = "Renamed".into();
     let renamed = google
-        .update_event("t", &calendar, &edit, None, "v1", "operation-2", true)
+        .update_event(
+            "t",
+            &calendar,
+            &edit,
+            &EventParts::default(),
+            "v1",
+            "operation-2",
+        )
         .unwrap();
     let sent: Value = serde_json::from_str(&fake.last().body).unwrap();
     assert!(!sent.as_object().unwrap().contains_key("reminders"));
@@ -389,10 +451,12 @@ fn reminders_ride_on_create_and_patch_and_a_patch_without_them_keeps_them() {
             "t",
             &calendar,
             &edit,
-            Some(&EventReminders::UseCalendarDefaults),
+            &EventParts {
+                reminders: Some(&EventReminders::UseCalendarDefaults),
+                ..EventParts::default()
+            },
             "v2",
             "operation-3",
-            true,
         )
         .unwrap();
     assert_eq!(
@@ -407,25 +471,52 @@ fn stale_etag_fails_but_a_repeated_operation_is_recognised() {
     let google = google(&fake);
     let calendar = test_calendar("cal", "owner");
     let created = google
-        .create_event("t", &calendar, &draft(), None, "operation-1")
+        .create_event(
+            "t",
+            &calendar,
+            &draft(),
+            &EventParts::default(),
+            "operation-1",
+        )
         .unwrap();
     let mut edit = created.event.clone();
     edit.title = "Renamed".into();
     let updated = google
-        .update_event("t", &calendar, &edit, None, "v1", "operation-2", true)
+        .update_event(
+            "t",
+            &calendar,
+            &edit,
+            &EventParts::default(),
+            "v1",
+            "operation-2",
+        )
         .unwrap();
 
     // Replaying the applied write with the old ETag returns the stored result instead of failing.
     assert_eq!(
         google
-            .update_event("t", &calendar, &edit, None, "v1", "operation-2", true)
+            .update_event(
+                "t",
+                &calendar,
+                &edit,
+                &EventParts::default(),
+                "v1",
+                "operation-2",
+            )
             .unwrap(),
         updated
     );
     // A different operation holding the old ETag is a genuine stale write.
     assert_eq!(
         google
-            .update_event("t", &calendar, &edit, None, "v1", "operation-9", true)
+            .update_event(
+                "t",
+                &calendar,
+                &edit,
+                &EventParts::default(),
+                "v1",
+                "operation-9",
+            )
             .err(),
         Some(Error::PreconditionFailed)
     );
@@ -437,7 +528,13 @@ fn delete_is_conditional_idempotent_and_respects_calendar_roles() {
     let google = google(&fake);
     let calendar = test_calendar("cal", "owner");
     let created = google
-        .create_event("t", &calendar, &draft(), None, "operation-1")
+        .create_event(
+            "t",
+            &calendar,
+            &draft(),
+            &EventParts::default(),
+            "operation-1",
+        )
         .unwrap();
 
     google
@@ -452,7 +549,7 @@ fn delete_is_conditional_idempotent_and_respects_calendar_roles() {
     let reader = test_calendar("cal", "reader");
     assert_eq!(
         google
-            .create_event("t", &reader, &draft(), None, "op")
+            .create_event("t", &reader, &draft(), &EventParts::default(), "op")
             .err(),
         Some(Error::ReadOnly)
     );
@@ -464,7 +561,7 @@ fn delete_is_conditional_idempotent_and_respects_calendar_roles() {
     );
     assert_eq!(
         google
-            .update_event("t", &calendar, &draft(), None, "v1", "op", true)
+            .update_event("t", &calendar, &draft(), &EventParts::default(), "v1", "op")
             .err(),
         Some(Error::InvalidEvent)
     );
@@ -484,7 +581,13 @@ fn get_event_tells_a_missing_event_from_a_failed_read_and_created_ids_are_known_
         "a 404 is a missing event, not an error"
     );
     let created = google
-        .create_event("t", &calendar, &draft(), None, "operation-1")
+        .create_event(
+            "t",
+            &calendar,
+            &draft(),
+            &EventParts::default(),
+            "operation-1",
+        )
         .unwrap();
     assert_eq!(created.event.event_id, expected);
     assert_eq!(
@@ -516,7 +619,13 @@ fn an_events_colour_is_set_and_cleared_with_if_match_and_without_notifying_guest
     let google = google(&fake);
     let calendar = test_calendar("cal", "owner");
     let created = google
-        .create_event("t", &calendar, &draft(), None, "operation-1")
+        .create_event(
+            "t",
+            &calendar,
+            &draft(),
+            &EventParts::default(),
+            "operation-1",
+        )
         .unwrap();
     assert_eq!(created.color_id, None);
 
@@ -565,7 +674,13 @@ fn a_colour_write_with_an_old_etag_is_stale_unless_it_is_the_same_operation() {
     let google = google(&fake);
     let calendar = test_calendar("cal", "owner");
     let created = google
-        .create_event("t", &calendar, &draft(), None, "operation-1")
+        .create_event(
+            "t",
+            &calendar,
+            &draft(),
+            &EventParts::default(),
+            "operation-1",
+        )
         .unwrap();
     let event_id = created.event.event_id.clone();
     let applied = google
@@ -846,4 +961,99 @@ fn a_window_read_that_fails_on_any_page_is_an_error_and_never_a_short_list() {
         window.events.is_empty() && !window.truncated,
         "a real empty answer is a success"
     );
+}
+
+#[test]
+fn who_is_told_is_sent_and_a_meet_request_asks_for_conference_data_version_one() {
+    let fake = event_store();
+    let google = google(&fake);
+    let calendar = test_calendar("cal", "owner");
+
+    let quiet = EventParts {
+        send_updates: Some(SendUpdates::None),
+        ..EventParts::default()
+    };
+    let created = google
+        .create_event("t", &calendar, &draft(), &quiet, "operation-1")
+        .unwrap();
+    let request = fake.last();
+    assert_eq!(request.query("sendUpdates").as_deref(), Some("none"));
+    assert_eq!(request.query("conferenceDataVersion"), None);
+
+    let guests = [Attendee::invitee("ann@example.com", None)];
+    let with_meet = EventParts {
+        attendees: Some(&guests),
+        meet: Some(MeetChange::Add),
+        send_updates: Some(SendUpdates::All),
+        ..EventParts::default()
+    };
+    let mut edit = created.event.clone();
+    edit.title = "Renamed".into();
+    google
+        .update_event("t", &calendar, &edit, &with_meet, "v1", "operation-2")
+        .unwrap();
+    let request = fake.last();
+    let sent: Value = serde_json::from_str(&request.body).unwrap();
+    assert_eq!(request.query("sendUpdates").as_deref(), Some("all"));
+    assert_eq!(request.query("conferenceDataVersion").as_deref(), Some("1"));
+    assert_eq!(
+        sent["conferenceData"]["createRequest"]["requestId"],
+        "operation-2"
+    );
+    assert_eq!(
+        sent["conferenceData"]["createRequest"]["conferenceSolutionKey"]["type"],
+        "hangoutsMeet"
+    );
+    assert_eq!(sent["attendees"][0]["email"], "ann@example.com");
+
+    // Without a Meet the request leaves the conference alone and asks for no version.
+    google
+        .update_event("t", &calendar, &edit, &quiet, "v2", "operation-3")
+        .unwrap();
+    assert_eq!(fake.last().query("conferenceDataVersion"), None);
+}
+
+#[test]
+fn a_move_goes_to_the_events_move_path_with_the_destination_and_comes_back_in_it() {
+    let fake = serve(|_| {
+        (
+            200,
+            json!({"id": "abc", "etag": "\"m\"", "summary": "Moved",
+                "start": {"dateTime": "2026-10-15T09:00:00+07:00"},
+                "end": {"dateTime": "2026-10-15T10:00:00+07:00"}}),
+        )
+    });
+    let google = google(&fake);
+    let source = test_calendar("cal", "owner");
+    let destination = test_calendar("dest", "writer");
+    let source_id = crate::event_id_for("cal", "abc");
+
+    let moved = google
+        .move_event("t", &source, &source_id, &destination, SendUpdates::None)
+        .unwrap();
+
+    let request = fake.last();
+    assert_eq!(request.method, "POST");
+    assert!(request.path().ends_with("/calendars/cal/events/abc/move"));
+    assert_eq!(request.query("destination").as_deref(), Some("dest"));
+    assert_eq!(request.query("sendUpdates").as_deref(), Some("none"));
+    assert_eq!(moved.event.calendar_id, "dest");
+    assert_eq!(moved.event.event_id, crate::event_id_for("dest", "abc"));
+
+    // A read-only side is refused before anything is sent.
+    let before = fake.requests.lock().unwrap().len();
+    let reader = test_calendar("ro", "reader");
+    assert_eq!(
+        google
+            .move_event("t", &source, &source_id, &reader, SendUpdates::All)
+            .err(),
+        Some(Error::ReadOnly)
+    );
+    assert_eq!(
+        google
+            .move_event("t", &reader, &source_id, &destination, SendUpdates::All)
+            .err(),
+        Some(Error::ReadOnly)
+    );
+    assert_eq!(fake.requests.lock().unwrap().len(), before);
 }

@@ -3,7 +3,7 @@
 //! are a bounded long-range copy that a sync never touches and that never touches a pending edit.
 //! A calendar's rows leave with the calendar and with the account.
 
-use super::{EVENT_COLUMNS, Store, read_event, reminders_json, seconds};
+use super::{EVENT_COLUMNS, Store, details_json, read_event, reminders_json, seconds};
 use crate::Error;
 use brief_google::GoogleEvent;
 use chrono::{DateTime, Duration, Utc};
@@ -72,7 +72,7 @@ impl Store {
         )?;
         let mut insert = transaction.prepare(&format!(
             "INSERT OR REPLACE INTO upcoming_events ({EVENT_COLUMNS})
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)"
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)"
         ))?;
         for google in events {
             let event = &google.event;
@@ -94,7 +94,8 @@ impl Store {
                 google.recurring_event_id,
                 google.operation_id,
                 google.color_id,
-                reminders_json(google.reminders.as_ref())
+                reminders_json(google.reminders.as_ref()),
+                details_json(&google.details)
             ])?;
         }
         drop(insert);

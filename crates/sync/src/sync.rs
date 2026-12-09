@@ -2,8 +2,9 @@
 //!
 //! Google forbids `timeMin`/`timeMax` together with `syncToken`, so the window is applied to the
 //! full sync only. Incremental syncs return whatever changed, and `Store::prune_ended_before`
-//! trims what fell out of the past edge. Once less than `REBOUND_MARGIN` of the future edge is
-//! left, the next sync is a fresh full sync with a new window. See docs/google.md.
+//! trims what fell out of the past edge. Once the window no longer reaches `AHEAD` into the future
+//! (also the case for a window an older build stored), the next sync is a fresh full sync with a
+//! new window. See docs/google.md.
 
 use crate::{Error, Store, SyncState, align_cache_zone, system_zone};
 use brief_google::{AccessToken, Calendar, EventQuery, Google};
@@ -19,16 +20,23 @@ mod write;
 pub use color::CalendarColorRequest;
 pub use mail::{MAIL_WINDOW, MailOutcome, MailReport, SendError, SendReceipt, SendRequest};
 pub use upcoming::{UPCOMING_CAP, UPCOMING_HORIZON, UPCOMING_MAX_AGE, UpcomingRefresh};
-pub use write::{Change, EventColorRequest, WriteError, WriteRequest, Written};
+pub use write::{
+    Change, EditOutcome, EventColorRequest, EventExtras, MoveRequest, WriteError, WriteRequest,
+    Written,
+};
 
 /// How far back the full-sync window starts; the cache holds nothing older.
-pub const PAST: Duration = Duration::days(30);
-/// How far ahead the full-sync window ends.
-const FUTURE: Duration = Duration::days(180);
+pub const PAST: Duration = Duration::days(365);
+const AHEAD_DAYS: i64 = 365;
+/// How long one window serves: a full sync with a fresh window runs about this often per calendar.
+const REBOUND_DAYS: i64 = 90;
+/// The cache always reaches at least this far ahead of the current time.
+const AHEAD: Duration = Duration::days(AHEAD_DAYS);
+/// How far ahead the full-sync window ends. The extra `REBOUND_DAYS` keep `AHEAD` covered until the
+/// next full sync.
+pub const FUTURE: Duration = Duration::days(AHEAD_DAYS + REBOUND_DAYS);
 /// How long finished writes stay in the journal.
 const FINISHED_WRITES: Duration = Duration::days(7);
-/// A full sync with a fresh window runs when the cached window ends within this long.
-const REBOUND_MARGIN: Duration = Duration::days(60);
 
 /// One account's result. An `Err` means the fetch failed and its cache was kept as it was; it is
 /// never the same as an account with no events.
@@ -143,7 +151,10 @@ impl Syncer {
         calendar: &Calendar,
     ) -> Result<(), Error> {
         let state = store.sync_state(account_id, &calendar.id)?;
-        if let Some(state) = state.filter(|state| state.window_end - now > REBOUND_MARGIN) {
+        // A window that no longer reaches `AHEAD` (it ran down, or an older build stored a narrower
+        // one) cannot be widened by an increment: Google forbids bounds with a token, so it is
+        // re-listed in full. The window start moves with the end, so this widens the past as well.
+        if let Some(state) = state.filter(|state| state.window_end - now > AHEAD) {
             let query = EventQuery::Incremental {
                 sync_token: &state.sync_token,
             };

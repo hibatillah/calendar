@@ -1,7 +1,7 @@
 //! Sync behaviour against a local fake Google and an in-memory cache. Google is never contacted.
 
 use super::*;
-use crate::Reachability;
+use crate::{Operation, OperationKind, OperationState, Reachability};
 use brief_google::Account;
 use chrono::TimeZone;
 use chrono_tz::Asia::Jakarta;
@@ -122,8 +122,12 @@ fn full_sync_is_bounded_then_increments_use_only_the_token_and_apply_deletions()
     assert_eq!(titles(&store), ["a:One", "a:Two"]);
     let state = store.sync_state("a", "work").unwrap().unwrap();
     assert_eq!(state.sync_token, "t1");
-    assert_eq!(state.window_start, now() - PAST);
+    assert_eq!(state.window_start, now() - Duration::days(365));
     assert_eq!(state.window_end, now() + FUTURE);
+    assert!(
+        state.window_end >= now() + Duration::days(365),
+        "a full year ahead is covered"
+    );
     let full = &fake.queries(&events_path("work"))[0];
     assert!(
         full.contains("singleEvents=true")
@@ -284,11 +288,11 @@ fn a_window_close_to_its_end_triggers_a_full_sync_with_a_new_window() {
     let (mut syncer, mut store) = (syncer(&fake), store(&["a"]));
     sync(&mut syncer, &mut store, now());
 
-    // The window ends 180 days out: 61 days before that an increment is enough, 59 days before it
-    // the next sync is full and moves the window.
-    sync(&mut syncer, &mut store, now() + Duration::days(119));
-    sync(&mut syncer, &mut store, now() + Duration::days(121));
-    sync(&mut syncer, &mut store, now() + Duration::days(122));
+    // The window ends 455 days out: while it still reaches 365 days past the current time (up to
+    // day 90) an increment is enough; after that the next sync is full and moves the window.
+    sync(&mut syncer, &mut store, now() + Duration::days(89));
+    sync(&mut syncer, &mut store, now() + Duration::days(91));
+    sync(&mut syncer, &mut store, now() + Duration::days(92));
 
     let queries = fake.queries(&events_path("work"));
     assert!(queries[1].contains("syncToken"));
@@ -301,7 +305,73 @@ fn a_window_close_to_its_end_triggers_a_full_sync_with_a_new_window() {
         "the new window is good for months"
     );
     let state = store.sync_state("a", "work").unwrap().unwrap();
-    assert_eq!(state.window_end, now() + Duration::days(121) + FUTURE);
+    assert_eq!(state.window_end, now() + Duration::days(91) + FUTURE);
+}
+
+#[test]
+fn a_cache_stored_with_the_old_narrow_window_is_widened_by_one_full_sync() {
+    let fake = google_fake(&["work"], |request| match request.param("syncToken") {
+        None => (
+            200,
+            json!({"nextSyncToken": "wide", "items": [event("kept", "Refetched")]}),
+        ),
+        Some(_) => (200, json!({"nextSyncToken": "wider", "items": []})),
+    });
+    let (mut syncer, mut store) = (syncer(&fake), store(&["a"]));
+    store.replace_calendars("a", &[calendar("work")]).unwrap();
+    // What the 30-day/180-day build left behind: a valid token and a narrow window.
+    store
+        .store_full_sync(
+            "a",
+            "work",
+            &[change("kept", "Old title"), change("gone", "Gone")],
+            &SyncState {
+                sync_token: "narrow".into(),
+                window_start: now() - Duration::days(30),
+                window_end: now() + Duration::days(180),
+            },
+        )
+        .unwrap();
+    let finished = Operation {
+        operation_id: "finished".into(),
+        account_id: "a".into(),
+        calendar_id: "work".into(),
+        event_id: "google:d29yaw:kept".into(),
+        kind: OperationKind::Update,
+        state: OperationState::Pending,
+    };
+    store.begin_operation(&finished).unwrap();
+    store
+        .finish_operation(&finished, OperationState::Applied, None)
+        .unwrap();
+
+    assert!(sync(&mut syncer, &mut store, now() + Duration::days(1))[0].is_ok());
+
+    let queries = fake.queries(&events_path("work"));
+    assert_eq!(queries.len(), 1, "one full sync, no increment first");
+    assert!(!queries[0].contains("syncToken"));
+    assert!(queries[0].contains("timeMin=2025-10-02") && queries[0].contains("timeMax=2027-12-"));
+    let state = store.sync_state("a", "work").unwrap().unwrap();
+    assert_eq!(state.sync_token, "wide");
+    assert_eq!(state.window_start, now() + Duration::days(1) - PAST);
+    assert_eq!(state.window_end, now() + Duration::days(1) + FUTURE);
+    assert_eq!(
+        titles(&store),
+        ["a:Refetched"],
+        "replaced, not duplicated, and the event Google no longer lists is gone"
+    );
+    assert_eq!(
+        store.operation("finished").unwrap().unwrap().state,
+        OperationState::Applied,
+        "the journal is untouched"
+    );
+
+    // The widened cache now takes increments again.
+    sync(&mut syncer, &mut store, now() + Duration::days(2));
+    assert!(
+        fake.queries(&events_path("work"))[1].contains("syncToken=wide"),
+        "the next sync is an increment on the new token"
+    );
 }
 
 #[test]
@@ -321,19 +391,36 @@ fn missing_credentials_fail_the_account_without_calling_google_or_touching_the_c
 fn events_that_ended_before_the_window_are_pruned() {
     let mut store = store(&["a"]);
     store.replace_calendars("a", &[calendar("work")]).unwrap();
-    let old = Utc.with_ymd_and_hms(2026, 7, 1, 0, 0, 0).unwrap();
-    let mut stale = change("stale", "Stale");
-    if let brief_google::EventChange::Upsert(google) = &mut stale {
-        google.event.start = old;
-        google.event.end = old + Duration::hours(1);
-    }
+    let moved = |id: &str, title: &str, days_ago: i64| {
+        let mut moved = change(id, title);
+        if let brief_google::EventChange::Upsert(google) = &mut moved {
+            google.event.start = now() - Duration::days(days_ago);
+            google.event.end = google.event.start + Duration::hours(1);
+        }
+        moved
+    };
     store
-        .store_incremental_sync("a", "work", &[stale, change("current", "Current")], "t")
+        .store_incremental_sync(
+            "a",
+            "work",
+            &[
+                moved("stale", "Stale", 400),
+                moved("year", "Within the year", 300),
+                change("current", "Current"),
+            ],
+            "t",
+        )
         .unwrap();
 
     store.prune_ended_before(now() - PAST).unwrap();
 
-    assert_eq!(titles(&store), ["a:Current"]);
+    let kept: Vec<_> = store
+        .events_between(now() - Duration::days(800), now() + Duration::days(365))
+        .unwrap()
+        .into_iter()
+        .map(|cached| cached.google.event.title)
+        .collect();
+    assert_eq!(kept, ["Within the year", "Current"]);
 }
 
 #[test]
@@ -496,5 +583,6 @@ pub(crate) fn change(id: &str, title: &str) -> brief_google::EventChange {
         operation_id: None,
         color_id: None,
         reminders: None,
+        details: Default::default(),
     }))
 }

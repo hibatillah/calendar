@@ -1,12 +1,14 @@
 //! Behaviour tests against a local fake HTTP endpoint. Google is never contacted.
 
 use crate::{
-    Calendar, Config, Endpoints, Error, EventChange, EventQuery, Google,
+    Calendar, Config, Endpoints, Error, EventChange, EventParts, EventQuery, Google,
     auth::sign_in_scope,
     sign_in::{challenge, query_value},
 };
 use brief_calendar::CalendarEvent;
-use brief_model::{EventReminders, ReminderMethod, ReminderOverride};
+use brief_model::{
+    Attendee, EventReminders, MeetChange, ReminderMethod, ReminderOverride, SendUpdates,
+};
 use chrono::{TimeZone, Utc};
 use chrono_tz::Asia::Jakarta;
 use serde_json::{Value, json};

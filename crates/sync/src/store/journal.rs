@@ -6,7 +6,7 @@ use super::{Store, apply};
 use crate::Error;
 use brief_google::EventChange;
 use chrono::{DateTime, Utc};
-use rusqlite::{OptionalExtension, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OperationState {
@@ -82,17 +82,7 @@ impl Store {
     /// Records a write before it is sent. A repeated `operation_id` returns the stored entry
     /// unchanged, so a retry can see that the write already happened.
     pub fn begin_operation(&self, operation: &Operation) -> Result<Operation, Error> {
-        self.connection.execute(
-            "INSERT OR IGNORE INTO operations (operation_id, account_id, calendar_id, event_id, kind, state)
-             VALUES (?1, ?2, ?3, ?4, ?5, 'pending')",
-            params![
-                operation.operation_id,
-                operation.account_id,
-                operation.calendar_id,
-                operation.event_id,
-                operation.kind.as_str()
-            ],
-        )?;
+        insert_operation(&self.connection, operation)?;
 
         Ok(self
             .operation(&operation.operation_id)?
@@ -162,6 +152,26 @@ impl Store {
 
         Ok(())
     }
+}
+
+/// The journal row of a write, as `begin_operation` and `begin_move_operation` insert it.
+pub(super) fn insert_operation(
+    connection: &Connection,
+    operation: &Operation,
+) -> Result<(), Error> {
+    connection.execute(
+        "INSERT OR IGNORE INTO operations (operation_id, account_id, calendar_id, event_id, kind, state)
+         VALUES (?1, ?2, ?3, ?4, ?5, 'pending')",
+        params![
+            operation.operation_id,
+            operation.account_id,
+            operation.calendar_id,
+            operation.event_id,
+            operation.kind.as_str()
+        ],
+    )?;
+
+    Ok(())
 }
 
 fn read_operation(row: &Row) -> rusqlite::Result<Operation> {

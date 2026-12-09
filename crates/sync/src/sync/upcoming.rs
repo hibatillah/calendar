@@ -1,6 +1,6 @@
 //! The long-range read of one calendar's upcoming events, for the "calendar events" list.
 //!
-//! The `syncToken` sync keeps about 30 days back and 180 ahead for every calendar. This is a second,
+//! The `syncToken` sync keeps about a year back and a year ahead for every calendar. This is a second,
 //! on-demand read of ONE calendar from today to five years ahead (`events.list` with
 //! `singleEvents=true`, ordered by start, paginated, capped), stored in its own tables
 //! (`store/upcoming.rs`). It is not a sync path: it has no sync token, never runs on a schedule,

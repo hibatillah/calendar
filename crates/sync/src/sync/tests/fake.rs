@@ -10,6 +10,7 @@ use std::{
     },
 };
 
+#[derive(Clone)]
 pub(crate) struct Request {
     pub(crate) method: String,
     pub(crate) path: String,
@@ -33,6 +34,8 @@ pub(crate) struct Fake {
     address: SocketAddr,
     pub(crate) requests: Arc<Mutex<Vec<(String, String)>>>,
     calls: Arc<Mutex<Vec<String>>>,
+    /// Every request in full, oldest first.
+    sent: Arc<Mutex<Vec<Request>>>,
     stop: Arc<AtomicBool>,
 }
 
@@ -47,6 +50,17 @@ impl Fake {
             .iter()
             .filter(|called| called.starts_with(&prefix))
             .count()
+    }
+
+    /// The last Calendar API request that was not a read, in full.
+    pub(crate) fn last_write(&self) -> Request {
+        self.sent
+            .lock()
+            .unwrap()
+            .iter()
+            .rfind(|request| request.method != "GET" && request.path.starts_with("/calendar/"))
+            .cloned()
+            .expect("a write was sent")
     }
 
     /// Query strings of the requests made to `path`, oldest first.
@@ -74,8 +88,10 @@ pub(crate) fn serve(handler: impl Fn(&Request) -> (u16, Value) + Send + 'static)
     let address = listener.local_addr().unwrap();
     let requests = Arc::new(Mutex::new(Vec::new()));
     let calls = Arc::new(Mutex::new(Vec::new()));
+    let sent = Arc::new(Mutex::new(Vec::new()));
     let stop = Arc::new(AtomicBool::new(false));
-    let (log, method_log, halt) = (requests.clone(), calls.clone(), stop.clone());
+    let (log, method_log, halt, record) =
+        (requests.clone(), calls.clone(), stop.clone(), sent.clone());
 
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
@@ -118,6 +134,7 @@ pub(crate) fn serve(handler: impl Fn(&Request) -> (u16, Value) + Send + 'static)
                 .lock()
                 .unwrap()
                 .push(format!("{} {}", request.method, request.path));
+            record.lock().unwrap().push(request.clone());
             log.lock().unwrap().push((request.path, request.query));
             let reply = reply.to_string();
             let _ = write!(
@@ -133,6 +150,7 @@ pub(crate) fn serve(handler: impl Fn(&Request) -> (u16, Value) + Send + 'static)
         address,
         requests,
         calls,
+        sent,
         stop,
     }
 }

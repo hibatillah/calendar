@@ -5,13 +5,10 @@ use super::{
     *,
 };
 use brief_google::calendar_list_editable;
-use brief_model::{
-    CalendarPreferences, EventReminders, ExtraZone, ReminderOverride, event_color,
-    popup_lead_minutes,
-};
+use brief_model::{CalendarPreferences, EventReminders, ExtraZone, ReminderOverride, event_color};
 use brief_sync::{OperationKind, Reachability};
 use chrono_tz::Tz;
-use std::collections::HashSet;
+use std::{collections::HashSet, sync::Arc};
 
 /// What the views need from the cache; rebuilt after every sync and every account change.
 ///
@@ -71,6 +68,8 @@ pub struct SnapshotExtras {
     /// The calendar events lists the views asked for with `Handle::load_upcoming`, by calendar
     /// view key. Read it through [`Snapshot::upcoming_events`].
     pub upcoming: HashMap<String, UpcomingEvents>,
+    /// Guests, video links, series rules and suggestions behind the event sheet.
+    pub event_fields: EventFieldExtras,
 }
 
 /// What the last sync runs say about the connection to Google. This is not an account's state:
@@ -176,17 +175,6 @@ impl Snapshot {
             .calendar_default_reminders
             .get(calendar_key)
             .map(Vec::as_slice)
-    }
-
-    /// The popup lead times in minutes that apply to an event by view key (its own list, else its
-    /// calendar's defaults), longest first. Empty means no popup reminder. Before the calendar's
-    /// defaults are known this is the 10 minutes the tray uses meanwhile.
-    pub fn event_popup_minutes(&self, event_id: &str) -> Vec<u32> {
-        let defaults = split_event_key(event_id).and_then(|(account_id, calendar_id, _)| {
-            self.calendar_default_reminders(&calendar_key(account_id, calendar_id))
-        });
-
-        popup_lead_minutes(self.extras.event_reminders.get(event_id), defaults)
     }
 
     pub fn connectivity(&self) -> Connectivity {
@@ -296,6 +284,17 @@ pub(super) fn build_snapshot(
     snapshot.extras.extra_zones = preferences.extra_zones.clone();
     snapshot.extras.connectivity.last_successful_sync = store.last_successful_sync()?;
     let default_reminders = store.default_reminders()?;
+    // Series rules by `calendar view key/series id`, the key an occurrence builds for itself.
+    let series_records: HashMap<String, _> = store
+        .series()?
+        .into_iter()
+        .map(|((account_id, calendar_id, series_id), record)| {
+            (
+                format!("{}/{series_id}", calendar_key(&account_id, &calendar_id)),
+                record,
+            )
+        })
+        .collect();
     // What each calendar is drawn in, by view key: a colour chosen in Brief, else the account's.
     let mut calendar_colors: HashMap<String, u32> = HashMap::new();
     let mut covered: Option<(DateTime<Utc>, DateTime<Utc>)> = None;
@@ -415,8 +414,30 @@ pub(super) fn build_snapshot(
             .map(|cached| {
                 let key = calendar_key(&cached.account_id, &cached.google.event.calendar_id);
                 let event_id = format!("{key}/{}", cached.google.event.event_id);
-                if cached.google.recurring_event_id.is_some() {
+                if let Some(series_id) = &cached.google.recurring_event_id {
                     snapshot.recurring.insert(event_id.clone());
+                    let series_key = format!("{key}/{series_id}");
+                    if let Some(record) = series_records.get(&series_key) {
+                        let series_key: Arc<str> = series_key.into();
+                        snapshot
+                            .extras
+                            .event_fields
+                            .series
+                            .entry(series_key.clone())
+                            .or_insert_with(|| SeriesRepeat::from_record(record));
+                        snapshot
+                            .extras
+                            .event_fields
+                            .event_series
+                            .insert(event_id.clone(), series_key);
+                    }
+                }
+                if !cached.google.details.is_default() {
+                    snapshot
+                        .extras
+                        .event_fields
+                        .details
+                        .insert(event_id.clone(), Arc::new(cached.google.details));
                 }
                 let color_index = snapshot
                     .accounts

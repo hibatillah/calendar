@@ -3,6 +3,7 @@
 
 use super::*;
 use brief_google::Account;
+use brief_sync::CACHE_FUTURE;
 use chrono::{Duration, TimeZone};
 use percent_encoding::percent_decode_str;
 use serde_json::{Value, json};
@@ -242,10 +243,7 @@ fn cached_events_come_first_then_each_account_keeps_its_own_copy_and_failures_ke
             .all(|account| account.error.is_none())
     );
     let (start, end) = synced.covered.unwrap();
-    assert_eq!(
-        (start, end),
-        (now() - CACHE_PAST, now() + Duration::days(180))
-    );
+    assert_eq!((start, end), (now() - CACHE_PAST, now() + CACHE_FUTURE));
 
     healthy.store(false, Ordering::Relaxed);
     refresh(
@@ -1208,5 +1206,6 @@ fn the_model_keeps_consent_updates_in_arrival_order() {
 
 mod cache_and_accounts;
 mod calendar_settings;
+mod event_fields;
 mod reminders_and_offline;
 mod upcoming;

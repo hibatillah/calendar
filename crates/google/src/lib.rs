@@ -25,7 +25,8 @@ pub use gmail::{
     MessageRef, Sent,
 };
 pub use mapping::{
-    Calendar, CalendarEntry, EventChange, GoogleEvent, created_event_id, local_day_start,
+    Calendar, CalendarEntry, EventChange, EventParts, GoogleEvent, SeriesPatch, created_event_id,
+    event_id_for, local_day_start,
 };
 pub use sign_in::{CancelHandle, SignIn, open_in_browser};
 

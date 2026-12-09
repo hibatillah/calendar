@@ -67,6 +67,7 @@ fn event_change(calendar_id: &str, provider_id: &str, color_id: Option<&str>) ->
         operation_id: None,
         color_id: color_id.map(str::to_owned),
         reminders: None,
+        details: Default::default(),
     }))
 }
 

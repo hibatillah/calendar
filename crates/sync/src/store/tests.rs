@@ -632,3 +632,257 @@ fn an_already_added_column_is_reported_as_not_added_here() {
     assert!(add_column_if_missing(&store.connection, "events", "scratch_note", "TEXT").unwrap());
     assert!(!add_column_if_missing(&store.connection, "events", "scratch_note", "TEXT").unwrap());
 }
+
+fn event_on(id: &str, day: u32, location: &str, details: brief_model::EventDetails) -> EventChange {
+    let EventChange::Upsert(mut event) = change(id, id) else {
+        unreachable!()
+    };
+    event.event.location = location.into();
+    event.event.start += Duration::days(i64::from(day));
+    event.event.end += Duration::days(i64::from(day));
+    event.details = details;
+
+    EventChange::Upsert(event)
+}
+
+fn guests(list: &[(&str, Option<&str>)]) -> brief_model::EventDetails {
+    brief_model::EventDetails {
+        attendees: list
+            .iter()
+            .map(|(email, name)| brief_model::Attendee::invitee(email, *name))
+            .chain([brief_model::Attendee {
+                is_self: true,
+                ..brief_model::Attendee::invitee("me@example.com", None)
+            }])
+            .collect(),
+        ..brief_model::EventDetails::default()
+    }
+}
+
+#[test]
+fn details_are_stored_with_the_event_and_a_default_row_stores_none() {
+    let mut store = store(&["a"]);
+    store.replace_calendars("a", &[calendar("work")]).unwrap();
+    let details = brief_model::EventDetails {
+        meet_link: Some("https://meet.google.com/abc-defg-hij".into()),
+        availability: brief_model::Availability::Free,
+        visibility: brief_model::Visibility::Private,
+        recurrence: Vec::new(),
+        ..guests(&[("ann@example.com", Some("Ann"))])
+    };
+    store
+        .store_full_sync(
+            "a",
+            "work",
+            &[
+                event_on("rich", 0, "", details.clone()),
+                event_on("plain", 1, "", Default::default()),
+            ],
+            &state(),
+        )
+        .unwrap();
+
+    let read = store
+        .event("a", "work", "google:d29yaw:rich")
+        .unwrap()
+        .unwrap();
+    assert_eq!(read.google.details, details);
+    let stored: Option<String> = store
+        .connection
+        .query_row(
+            "SELECT details FROM events WHERE event_id = 'google:d29yaw:plain'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored, None);
+}
+
+#[test]
+fn past_guests_are_ranked_by_use_then_recency_per_account_without_the_user_or_rooms() {
+    let mut store = store(&["a", "b"]);
+    for account in ["a", "b"] {
+        store
+            .replace_calendars(account, &[calendar("work")])
+            .unwrap();
+    }
+    let room = brief_model::EventDetails {
+        attendees: vec![brief_model::Attendee {
+            resource: true,
+            ..brief_model::Attendee::invitee("room@example.com", None)
+        }],
+        ..Default::default()
+    };
+    store
+        .store_full_sync(
+            "a",
+            "work",
+            &[
+                event_on(
+                    "one",
+                    0,
+                    "",
+                    guests(&[("ann@example.com", None), ("bob@example.com", Some("Bob"))]),
+                ),
+                event_on(
+                    "two",
+                    1,
+                    "",
+                    guests(&[("ANN@example.com", Some("Ann Lee"))]),
+                ),
+                event_on("three", 2, "", guests(&[("cy@example.com", None)])),
+                event_on("room", 3, "", room),
+            ],
+            &state(),
+        )
+        .unwrap();
+    store
+        .store_full_sync(
+            "b",
+            "work",
+            &[event_on(
+                "other",
+                0,
+                "",
+                guests(&[("zed@example.com", None)]),
+            )],
+            &state(),
+        )
+        .unwrap();
+
+    let suggestions = store.past_attendees("a", 10).unwrap();
+
+    let emails: Vec<_> = suggestions
+        .iter()
+        .map(|s| s.email.to_ascii_lowercase())
+        .collect();
+    assert_eq!(
+        emails,
+        ["ann@example.com", "cy@example.com", "bob@example.com"]
+    );
+    assert_eq!(suggestions[0].times_used, 2);
+    assert_eq!(
+        suggestions[0].display_name.as_deref(),
+        Some("Ann Lee"),
+        "the latest name wins"
+    );
+    assert_eq!(store.past_attendees("a", 1).unwrap().len(), 1);
+    assert_eq!(
+        store.past_attendees("b", 10).unwrap().len(),
+        1,
+        "another account's guests stay apart"
+    );
+}
+
+#[test]
+fn past_locations_are_ranked_by_use_then_recency_and_skip_empty_ones() {
+    let mut store = store(&["a", "b"]);
+    for account in ["a", "b"] {
+        store
+            .replace_calendars(account, &[calendar("work")])
+            .unwrap();
+    }
+    let none = brief_model::EventDetails::default;
+    store
+        .store_full_sync(
+            "a",
+            "work",
+            &[
+                event_on("one", 0, "Cafe Kopi", none()),
+                event_on("two", 1, " Cafe Kopi ", none()),
+                event_on("three", 2, "Office", none()),
+                event_on("four", 3, "Library", none()),
+                event_on("five", 4, "", none()),
+            ],
+            &state(),
+        )
+        .unwrap();
+    store
+        .store_full_sync(
+            "b",
+            "work",
+            &[event_on("six", 0, "Elsewhere", none())],
+            &state(),
+        )
+        .unwrap();
+
+    let places = store.past_locations("a", 10).unwrap();
+
+    let names: Vec<_> = places.iter().map(|place| place.location.as_str()).collect();
+    assert_eq!(names, ["Cafe Kopi", "Library", "Office"]);
+    assert_eq!(places[0].times_used, 2);
+    assert_eq!(store.past_locations("a", 2).unwrap().len(), 2);
+}
+
+#[test]
+fn a_cache_made_before_event_details_gets_the_column_and_refetches_every_calendar() {
+    let connection = Connection::open_in_memory().unwrap();
+    connection
+        .execute_batch(&SCHEMA.replace("    details TEXT,\n", ""))
+        .unwrap();
+    connection
+        .execute_batch(
+            "INSERT INTO accounts VALUES ('a', 'a@example.com', 'a', '');
+             INSERT INTO calendars (account_id, calendar_id, summary, is_primary, access_role, background_color, time_zone, sync_token, window_start, window_end)
+               VALUES ('a', 'work', 'work', 0, 'owner', '#123456', 'UTC', 'old-token', 1, 2);
+             INSERT INTO events (account_id, calendar_id, event_id, title, start_at, end_at, timezone, all_day, description, location, color, revision, read_only, etag)
+               VALUES ('a', 'work', 'old', 'Old', 1792000000, 1792003600, 'UTC', 0, '', '', 1193046, 7, 0, 'etag');
+             INSERT INTO upcoming_state (account_id, calendar_id, fetched_at, window_start, window_end, complete_through, truncated, dirty, zone)
+               VALUES ('a', 'work', 1, 1, 2, 2, 0, 0, 'UTC');",
+        )
+        .unwrap();
+
+    let store = Store::configure(connection, Encryption::Plaintext).unwrap();
+
+    let old = store.event("a", "work", "old").unwrap().unwrap();
+    assert!(old.google.details.is_default());
+    assert_eq!(store.sync_state("a", "work").unwrap(), None);
+    assert!(
+        store.upcoming("a", "work").unwrap().is_none(),
+        "the long-range copy is read again"
+    );
+    store
+        .connection
+        .prepare("SELECT details FROM upcoming_events LIMIT 1")
+        .expect("the long-range table has the column too");
+}
+
+#[test]
+fn series_rules_and_move_destinations_are_kept_and_series_nobody_shows_are_pruned() {
+    let mut store = store(&["a"]);
+    store.replace_calendars("a", &[calendar("work")]).unwrap();
+    let record = SeriesRecord {
+        recurrence: vec!["RRULE:FREQ=DAILY".into()],
+        start_date: chrono::NaiveDate::from_ymd_opt(2026, 10, 8).unwrap(),
+        timezone: "Asia/Jakarta".into(),
+        etag: "\"m1\"".into(),
+    };
+    store.save_series("a", "work", "shown", &record).unwrap();
+    store.save_series("a", "work", "gone", &record).unwrap();
+    let EventChange::Upsert(mut occurrence) = change("shown_20261015", "Standup") else {
+        unreachable!()
+    };
+    occurrence.recurring_event_id = Some("shown".into());
+    store
+        .store_full_sync("a", "work", &[EventChange::Upsert(occurrence)], &state())
+        .unwrap();
+
+    assert_eq!(store.series().unwrap().len(), 2);
+    store
+        .prune_ended_before(now() - Duration::days(365))
+        .unwrap();
+
+    let kept = store.series().unwrap();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[&("a".into(), "work".into(), "shown".into())], record);
+
+    store.begin_operation(&operation("plain")).unwrap();
+    assert_eq!(store.move_destination("plain").unwrap(), None);
+    store
+        .begin_move_operation(&operation("move"), "other")
+        .unwrap();
+    assert_eq!(
+        store.move_destination("move").unwrap().as_deref(),
+        Some("other")
+    );
+}

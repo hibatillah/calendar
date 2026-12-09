@@ -23,8 +23,8 @@ use brief_platform::{
     vault::{CLIENT_SECRET_KEY, CLIENT_SERVICE, GOOGLE_SERVICE, Secret, Vault},
 };
 use brief_sync::{
-    AccountOutcome, CACHE_PAST, Error, SendRequest, Store, Syncer, WriteError, WriteRequest,
-    Written, align_cache_zone, google_config, migrate_legacy_data,
+    AccountOutcome, CACHE_PAST, Error, EventExtras, MoveRequest, SendRequest, Store, Syncer,
+    WriteError, WriteRequest, Written, align_cache_zone, google_config, migrate_legacy_data,
     scheduler::{self, Message, Mode},
     system_zone,
 };
@@ -40,6 +40,7 @@ use std::{
 };
 
 pub mod calendar_settings;
+mod event_fields;
 pub mod mail;
 pub mod snapshot;
 #[cfg(test)]
@@ -49,6 +50,8 @@ mod upcoming;
 pub use brief_sync::Reachability;
 pub use calendar_settings::CalendarColorResult;
 use calendar_settings::ColorJob;
+use event_fields::SeriesJob;
+pub use event_fields::{EventFieldExtras, SeriesRepeat};
 pub use mail::{MailAccountState, MailEvent};
 use mail::{MailFailure, MailJob};
 use snapshot::build_snapshot;
@@ -183,6 +186,15 @@ struct Inner {
     color_jobs: Mutex<VecDeque<ColorJob>>,
     /// Mail jobs wait here for the same thread, after the writes.
     mail_jobs: Mutex<VecDeque<MailJob>>,
+    /// Series-rule reads wait here for the same thread, after the colour writes.
+    series_jobs: Mutex<VecDeque<SeriesJob>>,
+    /// Why each occurrence's last series read failed, by event view key.
+    series_errors: Mutex<HashMap<String, String>>,
+    /// The event sheet asked for the guests and places of past events (one read for any number of
+    /// asks while it waits for the sync thread).
+    suggestions_wanted: AtomicBool,
+    /// What the last read of the cached past events suggested, by account id.
+    suggestions: Mutex<HashMap<String, Arc<event_fields::AccountSuggestions>>>,
     /// Upcoming-event reads wait here for the same thread, after the colour writes.
     upcoming_jobs: Mutex<VecDeque<UpcomingJob>>,
     /// Which calendars' upcoming lists go into the snapshot, and how their reads are doing.
@@ -205,10 +217,19 @@ struct Inner {
     retry_queued: AtomicBool,
 }
 
-/// An event write with the reminders to send along (`None`: leave them as they are).
-struct QueuedWrite {
-    request: WriteRequest,
-    reminders: Option<EventReminders>,
+/// One write for the sync thread.
+enum QueuedWrite {
+    /// A create, update or delete, with what an update or create carries besides its fields.
+    Edit {
+        request: WriteRequest,
+        extras: Box<EventExtras>,
+    },
+    /// A move to another calendar of the account.
+    #[allow(
+        dead_code,
+        reason = "queued by Handle::move_event, which the event sheet calls next"
+    )]
+    Move(MoveRequest),
 }
 
 /// Commands from the UI. Cheap to clone; every send ignores a stopped worker.
@@ -272,19 +293,25 @@ impl Handle {
     /// answered as `WriteError::Invalid` with nothing sent; check `EventReminders::validate`
     /// first to say so in the form. A delete ignores reminders.
     pub fn write_with_reminders(&self, request: WriteRequest, reminders: Option<EventReminders>) {
+        self.write_event(
+            request,
+            EventExtras {
+                reminders,
+                ..EventExtras::default()
+            },
+        );
+    }
+
+    fn queue_write(&self, queued: QueuedWrite) {
         if self.inner.config().is_none() {
             // No OAuth client, so there is no credential to write with.
             return self.inner.send(Update::Write(WriteResult {
-                operation_id: request.operation_id,
+                operation_id: queued.operation_id().to_owned(),
                 outcome: Err(Error::Vault.into()),
             }));
         }
 
-        self.inner
-            .writes
-            .lock()
-            .unwrap()
-            .push_back(QueuedWrite { request, reminders });
+        self.inner.writes.lock().unwrap().push_back(queued);
         let _ = self.sync.send(Message::Run);
     }
 
@@ -498,6 +525,10 @@ impl Inner {
             cancel: Mutex::default(),
             writes: Mutex::default(),
             color_jobs: Mutex::default(),
+            series_jobs: Mutex::default(),
+            series_errors: Mutex::default(),
+            suggestions_wanted: AtomicBool::new(false),
+            suggestions: Mutex::default(),
             mail_jobs: Mutex::default(),
             upcoming_jobs: Mutex::default(),
             upcoming: Mutex::default(),
@@ -563,6 +594,8 @@ impl Inner {
             Ok(mut snapshot) => {
                 snapshot.extras.connectivity.reachability = *self.reachability.lock().unwrap();
                 self.attach_upcoming(&mut snapshot, store, Utc::now());
+                self.attach_series_errors(&mut snapshot);
+                self.attach_suggestions(&mut snapshot);
                 self.send(Update::Snapshot(snapshot));
             }
             Err(error) => {
@@ -597,16 +630,23 @@ impl Inner {
                     .config()
                     .map(|config| (generation, Syncer::new(Google::new(config))));
             }
+            // A read of the local cache needs no Google client, so it runs first and in any case.
+            if self.suggestions_wanted.load(Ordering::SeqCst) {
+                self.run_suggestions_job(&store, &vault);
+                return;
+            }
             let Some((_, syncer)) = syncer.as_mut() else {
                 // No client yet: a queued write or mail job cannot run, so answer it instead of
                 // leaving it pending.
                 if let Some(queued) = self.writes.lock().unwrap().pop_front() {
                     self.send(Update::Write(WriteResult {
-                        operation_id: queued.request.operation_id,
+                        operation_id: queued.operation_id().to_owned(),
                         outcome: Err(Error::Vault.into()),
                     }));
                 } else if let Some(job) = self.color_jobs.lock().unwrap().pop_front() {
                     self.reject_color_job(job);
+                } else if let Some(job) = self.series_jobs.lock().unwrap().pop_front() {
+                    self.reject_series_job(job);
                 } else if let Some(job) = self.upcoming_jobs.lock().unwrap().pop_front() {
                     self.reject_upcoming_job(job);
                 } else if let Some(job) = self.mail_jobs.lock().unwrap().pop_front() {
@@ -627,6 +667,11 @@ impl Inner {
                 self.run_color_job(job, syncer, &mut store, &vault);
                 return;
             }
+            let queued_series = self.series_jobs.lock().unwrap().pop_front();
+            if let Some(job) = queued_series {
+                self.run_series_job(job, syncer, &mut store, &vault);
+                return;
+            }
             let queued_upcoming = self.upcoming_jobs.lock().unwrap().pop_front();
             if let Some(job) = queued_upcoming {
                 self.run_upcoming_job(job, syncer, &mut store, &vault);
@@ -640,34 +685,6 @@ impl Inner {
 
             self.sync_round(syncer, &mut store, &vault, Utc::now());
         });
-    }
-
-    /// One queued event write, then the cache goes out so the confirmed event is already in the
-    /// snapshot that precedes the result.
-    fn run_write(
-        &self,
-        queued: QueuedWrite,
-        syncer: &mut Syncer,
-        store: &mut Store,
-        vault: &Vault,
-    ) {
-        let outcome = syncer.write_with_reminders(
-            store,
-            &queued.request,
-            queued.reminders.as_ref(),
-            refresh_token(vault),
-        );
-        self.mark_upcoming_dirty(
-            store,
-            &queued.request.account_id,
-            &queued.request.calendar_id,
-            &outcome,
-        );
-        self.publish(store, vault);
-        self.send(Update::Write(WriteResult {
-            operation_id: queued.request.operation_id,
-            outcome,
-        }));
     }
 
     /// One poll: Calendar, then Gmail, then the snapshot. Records whether Google answered.

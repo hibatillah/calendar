@@ -23,7 +23,7 @@ fn tomorrow() -> DateTime<Utc> {
     (Utc::now() + Duration::days(1)).with_nanosecond(0).unwrap()
 }
 
-fn work_calendar() -> Calendar {
+pub(super) fn work_calendar() -> Calendar {
     Calendar {
         id: "work".into(),
         summary: "Work".into(),
@@ -79,6 +79,7 @@ pub(super) fn cached_event(provider_id: &str, reminders: Option<EventReminders>)
         operation_id: None,
         color_id: None,
         reminders,
+        details: Default::default(),
     }))
 }
 
@@ -170,10 +171,6 @@ fn the_snapshot_tells_own_reminders_from_following_the_calendars_defaults() {
         snapshot.calendar_default_reminders("a/work"),
         Some(&[popup(15)][..])
     );
-    assert_eq!(snapshot.event_popup_minutes(&key("own")), vec![60, 5]);
-    assert_eq!(snapshot.event_popup_minutes(&key("following")), vec![15]);
-    assert_eq!(snapshot.event_popup_minutes(&key("unreported")), vec![15]);
-    assert!(snapshot.event_popup_minutes(&key("silent")).is_empty());
 }
 
 #[test]
@@ -186,10 +183,6 @@ fn a_calendar_whose_defaults_are_not_known_is_not_reported_as_having_none() {
     let snapshot = snapshot_of(&store, &vault);
 
     assert_eq!(snapshot.calendar_default_reminders("a/work"), None);
-    assert_eq!(
-        snapshot.event_popup_minutes("a/work/google:d29yaw:x"),
-        vec![brief_model::FALLBACK_POPUP_MINUTES]
-    );
 }
 
 #[test]
@@ -242,9 +235,13 @@ fn a_queued_create_with_reminders_sends_them_once_and_the_snapshot_shows_them() 
     let own = EventReminders::Custom(vec![popup(30)]);
 
     inner.run_write(
-        QueuedWrite {
+        QueuedWrite::Edit {
             request: request(),
-            reminders: Some(own.clone()),
+            extras: brief_sync::EventExtras {
+                reminders: Some(own.clone()),
+                ..Default::default()
+            }
+            .into(),
         },
         &mut syncer,
         &mut store,
@@ -271,9 +268,13 @@ fn a_queued_create_with_reminders_sends_them_once_and_the_snapshot_shows_them() 
 
     // The same operation again answers from the journal; Google is not asked a second time.
     inner.run_write(
-        QueuedWrite {
+        QueuedWrite::Edit {
             request: request(),
-            reminders: Some(own),
+            extras: brief_sync::EventExtras {
+                reminders: Some(own),
+                ..Default::default()
+            }
+            .into(),
         },
         &mut syncer,
         &mut store,
@@ -300,7 +301,7 @@ fn reminders_beyond_googles_limits_come_back_as_an_invalid_write_without_a_reque
     let start = tomorrow();
 
     inner.run_write(
-        QueuedWrite {
+        QueuedWrite::Edit {
             request: WriteRequest {
                 account_id: "a".into(),
                 calendar_id: "work".into(),
@@ -320,7 +321,11 @@ fn reminders_beyond_googles_limits_come_back_as_an_invalid_write_without_a_reque
                     read_only: false,
                 }),
             },
-            reminders: Some(EventReminders::Custom((0..6).map(popup).collect())),
+            extras: brief_sync::EventExtras {
+                reminders: Some(EventReminders::Custom((0..6).map(popup).collect())),
+                ..Default::default()
+            }
+            .into(),
         },
         &mut syncer,
         &mut store,

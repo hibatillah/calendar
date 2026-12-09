@@ -8,21 +8,25 @@
 use crate::Error;
 use brief_calendar::CalendarEvent;
 use brief_google::{Account, Calendar, CalendarEntry, EventChange, GoogleEvent};
-use brief_model::{EventReminders, ReminderOverride, popup_lead_minutes};
+use brief_model::{EventDetails, EventReminders, ReminderOverride, popup_lead_minutes};
 use chrono::{DateTime, Utc};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use std::{collections::HashMap, path::Path, time::Duration};
 
 mod cipher;
+mod event_edits;
 mod journal;
 mod mail;
+mod suggestions;
 mod sync_time;
 mod upcoming;
 mod zone;
 
 pub use cipher::{ENCRYPTED_BUILD, Encryption, import_legacy_cache};
+pub use event_edits::{SeriesRecord, SeriesUpdate};
 pub use journal::{Operation, OperationKind, OperationState};
 pub use mail::{CachedMail, MailCursor, SendRecord, SendState};
+pub use suggestions::{AttendeeSuggestion, LocationSuggestion};
 pub use upcoming::{UpcomingCache, UpcomingState};
 
 const SCHEMA: &str = "
@@ -66,6 +70,7 @@ CREATE TABLE IF NOT EXISTS events (
     operation_id TEXT,
     color_id TEXT,
     reminders TEXT,
+    details TEXT,
     PRIMARY KEY (account_id, calendar_id, event_id),
     FOREIGN KEY (account_id, calendar_id) REFERENCES calendars(account_id, calendar_id) ON DELETE CASCADE
 ) WITHOUT ROWID;
@@ -101,6 +106,7 @@ CREATE TABLE IF NOT EXISTS upcoming_events (
     operation_id TEXT,
     color_id TEXT,
     reminders TEXT,
+    details TEXT,
     PRIMARY KEY (account_id, calendar_id, event_id),
     FOREIGN KEY (account_id, calendar_id) REFERENCES upcoming_state(account_id, calendar_id) ON DELETE CASCADE
 ) WITHOUT ROWID;
@@ -112,6 +118,21 @@ CREATE TABLE IF NOT EXISTS operations (
     kind TEXT NOT NULL,
     state TEXT NOT NULL,
     created_at INTEGER NOT NULL DEFAULT (unixepoch())
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS series (
+    account_id TEXT NOT NULL,
+    calendar_id TEXT NOT NULL,
+    series_id TEXT NOT NULL,
+    recurrence TEXT NOT NULL,
+    start_date TEXT NOT NULL,
+    timezone TEXT NOT NULL,
+    etag TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (account_id, calendar_id, series_id),
+    FOREIGN KEY (account_id, calendar_id) REFERENCES calendars(account_id, calendar_id) ON DELETE CASCADE
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS operation_moves (
+    operation_id TEXT PRIMARY KEY REFERENCES operations(operation_id) ON DELETE CASCADE,
+    destination_calendar_id TEXT NOT NULL
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
@@ -170,7 +191,7 @@ CREATE TABLE IF NOT EXISTS mail_sends (
 ) WITHOUT ROWID;
 ";
 
-const EVENT_COLUMNS: &str = "account_id, calendar_id, event_id, title, start_at, end_at, timezone, all_day, description, location, color, revision, read_only, etag, recurring_event_id, operation_id, color_id, reminders";
+const EVENT_COLUMNS: &str = "account_id, calendar_id, event_id, title, start_at, end_at, timezone, all_day, description, location, color, revision, read_only, etag, recurring_event_id, operation_id, color_id, reminders, details";
 
 /// A cached range, start and end.
 type Window = (DateTime<Utc>, DateTime<Utc>);
@@ -200,6 +221,10 @@ fn seconds(row: &Row, index: usize) -> rusqlite::Result<DateTime<Utc>> {
     DateTime::from_timestamp(value, 0).ok_or(rusqlite::Error::IntegralValueOutOfRange(index, value))
 }
 
+fn seconds_from(value: i64) -> DateTime<Utc> {
+    DateTime::from_timestamp(value, 0).unwrap_or_default()
+}
+
 impl Store {
     /// Opens `calendar.db` in `directory`, creating the directory and schema when missing. A build
     /// with the `sqlcipher` feature encrypts the file (and upgrades a plaintext one); any build
@@ -215,6 +240,25 @@ impl Store {
     pub(crate) fn break_send_journal(&self) {
         self.connection
             .execute_batch("DROP TABLE mail_sends")
+            .unwrap();
+    }
+
+    /// Makes every update of the write journal fail, to test a write that Google accepted and the
+    /// store then could not record. [`Store::mend_write_journal`] undoes it.
+    #[cfg(test)]
+    pub(crate) fn break_write_journal(&self) {
+        self.connection
+            .execute_batch(
+                "CREATE TRIGGER block_journal_updates BEFORE UPDATE ON operations
+                 BEGIN SELECT RAISE(ABORT, 'disk is full'); END",
+            )
+            .unwrap();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mend_write_journal(&self) {
+        self.connection
+            .execute_batch("DROP TRIGGER block_journal_updates")
             .unwrap();
     }
 
@@ -540,6 +584,7 @@ impl Store {
     pub fn prune_ended_before(&self, cutoff: DateTime<Utc>) -> Result<(), Error> {
         self.connection
             .execute("DELETE FROM events WHERE end_at < ?1", [cutoff.timestamp()])?;
+        self.prune_series()?;
 
         Ok(())
     }
@@ -615,12 +660,21 @@ fn add_missing_columns(connection: &Connection) -> Result<(), Error> {
     let transaction = Transaction::new_unchecked(connection, TransactionBehavior::Immediate)?;
     add_column_if_missing(&transaction, "events", "color_id", "TEXT")?;
     add_column_if_missing(&transaction, "calendars", "default_reminders", "TEXT")?;
+    add_column_if_missing(&transaction, "series", "etag", "TEXT NOT NULL DEFAULT ''")?;
     if add_column_if_missing(&transaction, "events", "reminders", "TEXT")? {
         // Events cached before reminders were read have none recorded, and an incremental sync
         // only returns changed events. Dropping the tokens makes every calendar do one full sync,
         // which fills them in; the cached events stay visible meanwhile. Only the process that
         // added the column drops them, so a later start never drops a token a sync stored.
         transaction.execute_batch("UPDATE calendars SET sync_token = NULL")?;
+    }
+    if add_column_if_missing(&transaction, "events", "details", "TEXT")? {
+        // Same for guests, availability, visibility and the video link: one full sync per calendar
+        // reads them. The long-range copies of the calendar events list lack them too, so they
+        // are fetched again when the list is next opened.
+        transaction.execute_batch("UPDATE calendars SET sync_token = NULL")?;
+        add_column_if_missing(&transaction, "upcoming_events", "details", "TEXT")?;
+        transaction.execute_batch("DELETE FROM upcoming_state")?;
     }
     transaction.commit()?;
 
@@ -665,6 +719,21 @@ fn reminders_json(reminders: Option<&EventReminders>) -> Option<String> {
 
 fn parse_reminders(text: Option<String>) -> Option<EventReminders> {
     text.and_then(|text| serde_json::from_str(&text).ok())
+}
+
+/// `NULL` when the event has nothing but the defaults, so most rows store no text at all.
+fn details_json(details: &EventDetails) -> Option<String> {
+    if details.is_default() {
+        return None;
+    }
+
+    serde_json::to_string(details).ok()
+}
+
+/// A value this build cannot read is the defaults; the next full sync writes it again.
+fn parse_details(text: Option<String>) -> EventDetails {
+    text.and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
 }
 
 /// The default reminders of every cached calendar, by account and calendar. A calendar missing
@@ -715,6 +784,7 @@ fn read_event(row: &Row) -> rusqlite::Result<CachedEvent> {
             operation_id: row.get(15)?,
             color_id: row.get(16)?,
             reminders: parse_reminders(row.get(17)?),
+            details: parse_details(row.get(18)?),
         },
     })
 }
@@ -729,7 +799,7 @@ fn apply(
 ) -> rusqlite::Result<()> {
     let mut upsert = transaction.prepare(&format!(
         "INSERT OR REPLACE INTO events ({EVENT_COLUMNS})
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)"
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)"
     ))?;
     let mut delete = transaction.prepare(
         "DELETE FROM events WHERE account_id = ?1 AND calendar_id = ?2
@@ -758,7 +828,8 @@ fn apply(
                     google.recurring_event_id,
                     google.operation_id,
                     google.color_id,
-                    reminders_json(google.reminders.as_ref())
+                    reminders_json(google.reminders.as_ref()),
+                    details_json(&google.details)
                 ])?;
             }
             EventChange::Deleted { event_id } => {

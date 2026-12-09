@@ -3,7 +3,10 @@
 use crate::Error;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use brief_calendar::CalendarEvent;
-use brief_model::{EventReminders, ReminderMethod, ReminderOverride};
+use brief_model::{
+    Attendee, Availability, Conference, EventDetails, EventReminders, MAX_STORED_ATTENDEES,
+    MeetChange, ReminderMethod, ReminderOverride, ResponseStatus, SendUpdates, Visibility,
+};
 use chrono::{DateTime, Duration, LocalResult, NaiveDate, NaiveTime, TimeZone, Utc};
 use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
@@ -77,6 +80,8 @@ pub struct GoogleEvent {
     pub color_id: Option<String>,
     /// The event's `reminders`; `None` when Google's answer did not include them.
     pub reminders: Option<EventReminders>,
+    /// Guests, availability, visibility, the video link and (for a series master) the recurrence.
+    pub details: EventDetails,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -94,6 +99,76 @@ struct RawTime {
     date: Option<String>,
     date_time: Option<String>,
     time_zone: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawAttendee {
+    email: Option<String>,
+    display_name: Option<String>,
+    response_status: Option<String>,
+    #[serde(default)]
+    organizer: bool,
+    #[serde(default, rename = "self")]
+    is_self: bool,
+    #[serde(default)]
+    optional: bool,
+    #[serde(default)]
+    resource: bool,
+    comment: Option<String>,
+    #[serde(default)]
+    additional_guests: u32,
+}
+
+#[derive(Default, Deserialize)]
+struct RawOrganizer {
+    email: Option<String>,
+    #[serde(default, rename = "self")]
+    is_self: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawEntryPoint {
+    entry_point_type: Option<String>,
+    uri: Option<String>,
+    label: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+struct RawSolutionKey {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+struct RawSolution {
+    #[serde(default)]
+    key: RawSolutionKey,
+    name: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+struct RawCreateStatus {
+    #[serde(rename = "statusCode")]
+    status_code: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawCreateRequest {
+    #[serde(default)]
+    status: RawCreateStatus,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawConference {
+    #[serde(default)]
+    entry_points: Vec<RawEntryPoint>,
+    #[serde(default)]
+    conference_solution: RawSolution,
+    create_request: Option<RawCreateRequest>,
 }
 
 #[derive(Default, Deserialize)]
@@ -187,10 +262,108 @@ pub(crate) struct RawEvent {
     reminders: Option<RawReminders>,
     #[serde(default)]
     extended_properties: RawExtendedProperties,
+    #[serde(default)]
+    attendees: Vec<RawAttendee>,
+    #[serde(default)]
+    attendees_omitted: bool,
+    transparency: Option<String>,
+    visibility: Option<String>,
+    hangout_link: Option<String>,
+    conference_data: Option<RawConference>,
+    #[serde(default)]
+    organizer: RawOrganizer,
+    #[serde(default)]
+    recurrence: Vec<String>,
+}
+
+const MEET_SOLUTION: &str = "hangoutsMeet";
+
+fn map_attendee(raw: RawAttendee) -> Option<Attendee> {
+    Some(Attendee {
+        email: raw.email.filter(|email| !email.is_empty())?,
+        display_name: raw.display_name.filter(|name| !name.is_empty()),
+        response: raw
+            .response_status
+            .as_deref()
+            .map(ResponseStatus::from_google)
+            .unwrap_or_default(),
+        organizer: raw.organizer,
+        optional: raw.optional,
+        is_self: raw.is_self,
+        resource: raw.resource,
+        comment: raw.comment.filter(|comment| !comment.is_empty()),
+        additional_guests: raw.additional_guests,
+    })
+}
+
+/// Guests, availability, visibility, the video link and the recurrence of a raw event. A guest list
+/// longer than `MAX_STORED_ATTENDEES` is dropped and reported as omitted: it is neither shown
+/// partly nor editable, because a patch replaces the whole list.
+fn map_details(raw: &mut RawEvent) -> EventDetails {
+    let guests = std::mem::take(&mut raw.attendees);
+    let too_many = guests.len() > MAX_STORED_ATTENDEES;
+    let attendees: Vec<Attendee> = if too_many {
+        Vec::new()
+    } else {
+        guests.into_iter().filter_map(map_attendee).collect()
+    };
+    let conference = raw.conference_data.take().unwrap_or_default();
+    let solution = conference.conference_solution.key.kind.as_deref();
+    let video = conference
+        .entry_points
+        .iter()
+        .find(|entry| entry.entry_point_type.as_deref() == Some("video"))
+        .and_then(|entry| entry.uri.clone());
+    let meet_link = raw
+        .hangout_link
+        .take()
+        .filter(|link| !link.is_empty())
+        .or_else(|| video.clone().filter(|_| solution == Some(MEET_SOLUTION)));
+    let other_conference = match (&meet_link, video, solution) {
+        (None, Some(link), kind) if kind != Some(MEET_SOLUTION) => Some(Conference {
+            name: conference
+                .conference_solution
+                .name
+                .clone()
+                .or_else(|| {
+                    conference
+                        .entry_points
+                        .iter()
+                        .find_map(|entry| entry.label.clone())
+                })
+                .unwrap_or_else(|| "Video call".into()),
+            link,
+        }),
+        _ => None,
+    };
+
+    EventDetails {
+        attendees,
+        attendees_omitted: raw.attendees_omitted || too_many,
+        availability: raw
+            .transparency
+            .as_deref()
+            .map(Availability::from_google)
+            .unwrap_or_default(),
+        visibility: raw
+            .visibility
+            .as_deref()
+            .map(Visibility::from_google)
+            .unwrap_or_default(),
+        meet_pending: meet_link.is_none()
+            && conference
+                .create_request
+                .is_some_and(|request| request.status.status_code.as_deref() == Some("pending")),
+        meet_link,
+        other_conference,
+        organizer_email: raw.organizer.email.take().filter(|email| !email.is_empty()),
+        organizer_is_self: raw.organizer.is_self,
+        recurrence: std::mem::take(&mut raw.recurrence),
+    }
 }
 
 /// Stable local identifier: namespaced by calendar so shared calendars and recurring instances never collide.
-pub(crate) fn event_id_for(calendar_id: &str, provider_id: &str) -> String {
+pub fn event_id_for(calendar_id: &str, provider_id: &str) -> String {
     format!(
         "google:{}:{provider_id}",
         URL_SAFE_NO_PAD.encode(calendar_id)
@@ -252,7 +425,7 @@ fn instant(time: &RawTime, zone: Tz) -> Result<(DateTime<Utc>, bool), Error> {
 }
 
 pub(crate) fn map_event(
-    raw: RawEvent,
+    mut raw: RawEvent,
     calendar: &Calendar,
     display_zone: Tz,
 ) -> Result<EventChange, Error> {
@@ -276,6 +449,7 @@ pub(crate) fn map_event(
     .find(|name| name.parse::<Tz>().is_ok())
     .unwrap_or(display_zone.name())
     .to_owned();
+    let details = map_details(&mut raw);
     let revision = raw
         .updated
         .as_deref()
@@ -311,6 +485,7 @@ pub(crate) fn map_event(
             .cloned(),
         color_id: raw.color_id.filter(|color_id| !color_id.is_empty()),
         reminders: raw.reminders.map(map_reminders),
+        details,
     })))
 }
 
@@ -332,14 +507,86 @@ pub(crate) fn calendar_color_body(rgb: u32) -> Value {
     })
 }
 
+/// What a create or an update sends besides the event's title, time and place. Every part is
+/// optional and `None` leaves it out of the body, so a patch keeps what Google has.
+#[derive(Clone, Debug, Default)]
+pub struct EventParts<'a> {
+    /// `None` leaves the reminders as they are (a create: the calendar's defaults).
+    pub reminders: Option<&'a EventReminders>,
+    /// The complete wanted guest list: Google replaces the list on a patch.
+    pub attendees: Option<&'a [Attendee]>,
+    /// The complete `recurrence` lines (a rule plus any `EXDATE`/`RDATE` lines to keep).
+    pub recurrence: Option<&'a [String]>,
+    pub meet: Option<MeetChange>,
+    pub availability: Option<Availability>,
+    pub visibility: Option<Visibility>,
+    /// Who Google tells; `None` is `all`.
+    pub send_updates: Option<SendUpdates>,
+    /// This is a patch of a series master made from one of its occurrences: `start` and `end` are
+    /// left out (it must not move the first occurrence) and so is every text field the user did
+    /// not change, because the occurrence's own title, description or place may differ from the
+    /// master's (an exception) and must not be copied onto the whole series.
+    pub series_patch: Option<SeriesPatch>,
+}
+
+/// Which text fields of the edited occurrence a series patch carries.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SeriesPatch {
+    pub title: bool,
+    pub description: bool,
+    pub location: bool,
+}
+
+impl EventParts<'_> {
+    pub(crate) fn send_updates_name(&self) -> &'static str {
+        self.send_updates.unwrap_or(SendUpdates::All).google_name()
+    }
+
+    pub(crate) fn conference_data_version(&self) -> Option<&'static str> {
+        self.meet.map(|_| "1")
+    }
+}
+
+fn attendees_body(attendees: &[Attendee]) -> Value {
+    Value::Array(
+        attendees
+            .iter()
+            .map(|attendee| {
+                let mut entry = json!({ "email": attendee.email });
+                if let Some(name) = &attendee.display_name {
+                    entry["displayName"] = name.as_str().into();
+                }
+                if attendee.optional {
+                    entry["optional"] = true.into();
+                }
+                if let Some(comment) = &attendee.comment {
+                    entry["comment"] = comment.as_str().into();
+                }
+                if attendee.additional_guests > 0 {
+                    entry["additionalGuests"] = attendee.additional_guests.into();
+                }
+                // A guest's answer is theirs; echoing the one Google holds keeps the entry whole.
+                if attendee.response != ResponseStatus::NeedsAction {
+                    entry["responseStatus"] = attendee.response.google_name().into();
+                }
+                entry
+            })
+            .collect(),
+    )
+}
+
 /// Request body for insert (`provider_id` set) and patch. All-day events are written as dates in
-/// the display zone. `reminders: None` sends no `reminders` key, so a patch leaves them as they are.
+/// the display zone. Parts that are `None` send no key, so a patch leaves them as they are.
+///
+/// Meet: `Add` asks Google to create one, with the operation id as the request id so a retry gets
+/// the same conference; `Remove` is a JSON `null`, which clears the field under patch semantics.
+/// Both need `conferenceDataVersion=1` on the request (`EventParts::conference_data_version`).
 pub(crate) fn event_body(
     event: &CalendarEvent,
     display_zone: Tz,
     operation_id: &str,
     provider_id: Option<&str>,
-    reminders: Option<&EventReminders>,
+    parts: &EventParts,
 ) -> Value {
     let time = |instant: DateTime<Utc>| {
         if event.all_day {
@@ -349,18 +596,56 @@ pub(crate) fn event_body(
         }
     };
     let mut body = json!({
-        "summary": event.title,
-        "description": event.description,
-        "location": event.location,
-        "start": time(event.start),
-        "end": time(event.end),
         "extendedProperties": { "private": { OPERATION_PROPERTY: operation_id } },
     });
+    // Everything of the event, or for a series patch only what the user changed.
+    let carries = parts.series_patch.unwrap_or(SeriesPatch {
+        title: true,
+        description: true,
+        location: true,
+    });
+    if carries.title {
+        body["summary"] = event.title.as_str().into();
+    }
+    if carries.description {
+        body["description"] = event.description.as_str().into();
+    }
+    if carries.location {
+        body["location"] = event.location.as_str().into();
+    }
+    if parts.series_patch.is_none() {
+        body["start"] = time(event.start);
+        body["end"] = time(event.end);
+    }
     if let Some(provider_id) = provider_id {
         body["id"] = provider_id.into();
     }
-    if let Some(reminders) = reminders {
+    if let Some(reminders) = parts.reminders {
         body["reminders"] = reminders_body(reminders);
+    }
+    if let Some(attendees) = parts.attendees {
+        body["attendees"] = attendees_body(attendees);
+    }
+    if let Some(recurrence) = parts.recurrence {
+        body["recurrence"] = json!(recurrence);
+    }
+    match parts.meet {
+        Some(MeetChange::Add) => {
+            body["conferenceData"] = json!({
+                "createRequest": {
+                    "requestId": operation_id,
+                    "conferenceSolutionKey": { "type": MEET_SOLUTION },
+                }
+            });
+        }
+        Some(MeetChange::Remove) => body["conferenceData"] = Value::Null,
+        None => {}
+    }
+    if let Some(availability) = parts.availability {
+        body["transparency"] = availability.google_name().into();
+    }
+    if let Some(visibility) = parts.visibility {
+        body["visibility"] = visibility.google_name().into();
     }
 
     body
@@ -443,7 +728,7 @@ mod tests {
         let event = upsert(map(value, &calendar("one", "owner"), New_York)).event;
 
         assert_eq!(event.end - event.start, Duration::hours(23));
-        let body = event_body(&event, New_York, "operation", None, None);
+        let body = event_body(&event, New_York, "operation", None, &EventParts::default());
         assert_eq!(body["start"]["date"], "2026-03-08");
         assert_eq!(body["end"]["date"], "2026-03-09");
     }
@@ -453,7 +738,7 @@ mod tests {
         let all_day = |start: &str, end: &str, zone: Tz| {
             let value = json!({"id": "day", "start": {"date": start}, "end": {"date": end}});
             let event = upsert(map(value, &calendar("one", "owner"), zone)).event;
-            let body = event_body(&event, zone, "operation", None, None);
+            let body = event_body(&event, zone, "operation", None, &EventParts::default());
             assert_eq!(body["start"]["date"], start);
             assert_eq!(body["end"]["date"], end, "the end stays exclusive");
 
@@ -637,7 +922,7 @@ mod tests {
         ))
         .event;
 
-        let without = event_body(&event, Jakarta, "operation", None, None);
+        let without = event_body(&event, Jakarta, "operation", None, &EventParts::default());
         assert!(
             !without.as_object().unwrap().contains_key("reminders"),
             "a patch without reminders leaves the event's reminders alone"
@@ -648,7 +933,10 @@ mod tests {
             Jakarta,
             "operation",
             None,
-            Some(&EventReminders::Custom(vec![popup(15)])),
+            &EventParts {
+                reminders: Some(&EventReminders::Custom(vec![popup(15)])),
+                ..EventParts::default()
+            },
         );
         assert_eq!(own["reminders"]["useDefault"], false);
         assert_eq!(own["reminders"]["overrides"][0]["method"], "popup");
@@ -659,7 +947,10 @@ mod tests {
             Jakarta,
             "operation",
             None,
-            Some(&EventReminders::Custom(Vec::new())),
+            &EventParts {
+                reminders: Some(&EventReminders::Custom(Vec::new())),
+                ..EventParts::default()
+            },
         );
         assert_eq!(none["reminders"]["overrides"], json!([]));
 
@@ -668,7 +959,10 @@ mod tests {
             Jakarta,
             "operation",
             None,
-            Some(&EventReminders::UseCalendarDefaults),
+            &EventParts {
+                reminders: Some(&EventReminders::UseCalendarDefaults),
+                ..EventParts::default()
+            },
         );
         assert_eq!(defaults["reminders"], json!({"useDefault": true}));
     }
@@ -699,6 +993,275 @@ mod tests {
         assert_eq!(
             CalendarEntry::from(empty).default_reminders,
             Some(Vec::new())
+        );
+    }
+
+    fn with(extra: Value) -> Value {
+        let mut value = json!({"id": "a", "start": {"dateTime": "2026-10-15T09:00:00Z"}, "end": {"dateTime": "2026-10-15T10:00:00Z"}});
+        value
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+
+        value
+    }
+
+    fn details(extra: Value) -> EventDetails {
+        upsert(map(with(extra), &calendar("one", "owner"), Jakarta)).details
+    }
+
+    #[test]
+    fn guests_map_with_their_answers_and_flags_and_a_long_list_is_reported_omitted() {
+        let read = details(json!({
+            "organizer": {"email": "me@example.com", "self": true},
+            "attendees": [
+                {"email": "me@example.com", "responseStatus": "accepted", "organizer": true, "self": true},
+                {"email": "ann@example.com", "displayName": "Ann", "responseStatus": "declined", "optional": true, "comment": "back Monday", "additionalGuests": 1},
+                {"email": "room@example.com", "resource": true},
+                {"displayName": "No address"},
+            ]
+        }));
+
+        assert_eq!(
+            read.attendees.len(),
+            3,
+            "an entry without an address is dropped"
+        );
+        assert!(read.attendees[0].organizer && read.attendees[0].is_self);
+        assert_eq!(read.attendees[1].response, ResponseStatus::Declined);
+        assert_eq!(read.attendees[1].display_name.as_deref(), Some("Ann"));
+        assert_eq!(read.attendees[1].comment.as_deref(), Some("back Monday"));
+        assert_eq!(read.attendees[1].additional_guests, 1);
+        assert_eq!(read.attendees[0].comment, None);
+        assert!(read.attendees[1].optional && read.attendees[2].resource);
+        assert_eq!(read.attendees[2].response, ResponseStatus::NeedsAction);
+        assert_eq!(read.organizer_email.as_deref(), Some("me@example.com"));
+        assert!(read.organizer_is_self && !read.attendees_omitted);
+
+        let crowd: Vec<Value> = (0..=MAX_STORED_ATTENDEES)
+            .map(|number| json!({"email": format!("guest{number}@example.com")}))
+            .collect();
+        let long = details(json!({"attendees": crowd}));
+        assert!(long.attendees.is_empty() && long.attendees_omitted);
+        assert!(details(json!({"attendeesOmitted": true})).attendees_omitted);
+        assert_eq!(details(json!({})), EventDetails::default());
+    }
+
+    #[test]
+    fn availability_and_visibility_map_and_confidential_reads_as_private() {
+        let read = details(json!({"transparency": "transparent", "visibility": "confidential"}));
+
+        assert_eq!(read.availability, Availability::Free);
+        assert_eq!(read.visibility, Visibility::Private);
+        let defaults = details(json!({"transparency": "opaque", "visibility": "default"}));
+        assert_eq!(
+            (defaults.availability, defaults.visibility),
+            (Availability::Busy, Visibility::Default)
+        );
+        assert_eq!(
+            details(json!({"visibility": "public"})).visibility,
+            Visibility::Public
+        );
+    }
+
+    #[test]
+    fn a_meet_link_comes_from_hangout_link_or_the_meet_entry_point_and_a_pending_one_is_flagged() {
+        let hangout = details(json!({"hangoutLink": "https://meet.google.com/abc-defg-hij"}));
+        assert_eq!(
+            hangout.meet_link.as_deref(),
+            Some("https://meet.google.com/abc-defg-hij")
+        );
+        assert!(hangout.other_conference.is_none() && !hangout.meet_pending);
+
+        let entry = details(json!({"conferenceData": {
+        "conferenceSolution": {"key": {"type": "hangoutsMeet"}, "name": "Google Meet"},
+        "entryPoints": [
+            {"entryPointType": "phone", "uri": "tel:+1-555"},
+            {"entryPointType": "video", "uri": "https://meet.google.com/xyz"},
+        ]}}));
+        assert_eq!(
+            entry.meet_link.as_deref(),
+            Some("https://meet.google.com/xyz")
+        );
+
+        let zoom = details(json!({"conferenceData": {
+            "conferenceSolution": {"key": {"type": "addOn"}, "name": "Zoom Meeting"},
+            "entryPoints": [{"entryPointType": "video", "uri": "https://zoom.us/j/1"}]}}));
+        assert!(zoom.meet_link.is_none());
+        assert_eq!(
+            zoom.other_conference,
+            Some(Conference {
+                name: "Zoom Meeting".into(),
+                link: "https://zoom.us/j/1".into()
+            })
+        );
+
+        let pending = details(
+            json!({"conferenceData": {"createRequest": {"status": {"statusCode": "pending"}}}}),
+        );
+        assert!(pending.meet_pending && pending.meet_link.is_none());
+    }
+
+    #[test]
+    fn a_series_master_keeps_its_recurrence_lines() {
+        let master = details(
+            json!({"recurrence": ["RRULE:FREQ=WEEKLY;BYDAY=TU", "EXDATE:20261020T020000Z"]}),
+        );
+
+        assert!(master.is_series_master());
+        assert_eq!(master.recurrence.len(), 2);
+        assert!(!details(json!({"recurringEventId": "series"})).is_series_master());
+    }
+
+    #[test]
+    fn the_time_zone_is_read_from_the_event_and_written_back_for_timed_events_only() {
+        let timed = upsert(map(
+            with(json!({"start": {"dateTime": "2026-10-15T09:00:00-04:00", "timeZone": "America/New_York"},
+                "end": {"dateTime": "2026-10-15T10:00:00-04:00", "timeZone": "America/New_York"}})),
+            &calendar("one", "owner"),
+            Jakarta,
+        ))
+        .event;
+        assert_eq!(timed.timezone, "America/New_York");
+
+        let body = event_body(&timed, Jakarta, "operation", None, &EventParts::default());
+        assert_eq!(body["start"]["timeZone"], "America/New_York");
+        assert_eq!(body["end"]["timeZone"], "America/New_York");
+
+        let all_day = CalendarEvent {
+            all_day: true,
+            ..timed
+        };
+        let body = event_body(&all_day, Jakarta, "operation", None, &EventParts::default());
+        assert!(body["start"].get("timeZone").is_none() && body["start"].get("date").is_some());
+    }
+
+    #[test]
+    fn parts_are_written_only_when_given_and_a_guest_list_is_complete() {
+        let event = upsert(map(with(json!({})), &calendar("one", "owner"), Jakarta)).event;
+        let bare = event_body(&event, Jakarta, "operation", None, &EventParts::default());
+        for key in [
+            "attendees",
+            "recurrence",
+            "conferenceData",
+            "transparency",
+            "visibility",
+            "reminders",
+        ] {
+            assert!(!bare.as_object().unwrap().contains_key(key), "{key}");
+        }
+
+        let ann = Attendee {
+            response: ResponseStatus::Accepted,
+            optional: true,
+            comment: Some("late".into()),
+            additional_guests: 2,
+            ..Attendee::invitee("ann@example.com", Some("Ann"))
+        };
+        let new = Attendee::invitee("new@example.com", None);
+        let lines = vec!["RRULE:FREQ=DAILY".to_owned()];
+        let body = event_body(
+            &event,
+            Jakarta,
+            "operation",
+            None,
+            &EventParts {
+                attendees: Some(&[ann, new]),
+                recurrence: Some(&lines),
+                availability: Some(Availability::Free),
+                visibility: Some(Visibility::Private),
+                ..EventParts::default()
+            },
+        );
+
+        assert_eq!(
+            body["attendees"],
+            json!([
+                {"email": "ann@example.com", "displayName": "Ann", "optional": true, "responseStatus": "accepted", "comment": "late", "additionalGuests": 2},
+                {"email": "new@example.com"},
+            ])
+        );
+        assert_eq!(body["recurrence"], json!(["RRULE:FREQ=DAILY"]));
+        assert_eq!(body["transparency"], "transparent");
+        assert_eq!(body["visibility"], "private");
+
+        let none = event_body(
+            &event,
+            Jakarta,
+            "operation",
+            None,
+            &EventParts {
+                attendees: Some(&[]),
+                ..EventParts::default()
+            },
+        );
+        assert_eq!(
+            none["attendees"],
+            json!([]),
+            "an empty list removes every guest"
+        );
+    }
+
+    #[test]
+    fn a_meet_is_requested_with_the_operation_id_and_removed_with_null() {
+        let event = upsert(map(with(json!({})), &calendar("one", "owner"), Jakarta)).event;
+        let add = EventParts {
+            meet: Some(MeetChange::Add),
+            ..EventParts::default()
+        };
+        let body = event_body(&event, Jakarta, "operation-7", None, &add);
+
+        assert_eq!(
+            body["conferenceData"],
+            json!({"createRequest": {"requestId": "operation-7", "conferenceSolutionKey": {"type": "hangoutsMeet"}}})
+        );
+        assert_eq!(add.conference_data_version(), Some("1"));
+        let remove = EventParts {
+            meet: Some(MeetChange::Remove),
+            ..EventParts::default()
+        };
+        let body = event_body(&event, Jakarta, "operation-8", None, &remove);
+        assert!(body.as_object().unwrap().contains_key("conferenceData"));
+        assert_eq!(body["conferenceData"], Value::Null);
+        assert_eq!(EventParts::default().conference_data_version(), None);
+    }
+
+    #[test]
+    fn a_series_patch_leaves_out_the_times_and_the_text_nobody_changed() {
+        let event = upsert(map(with(json!({})), &calendar("one", "owner"), Jakarta)).event;
+        let keys = |patch: SeriesPatch| {
+            let body = event_body(
+                &event,
+                Jakarta,
+                "operation",
+                None,
+                &EventParts {
+                    series_patch: Some(patch),
+                    ..EventParts::default()
+                },
+            );
+            let mut keys: Vec<String> = body.as_object().unwrap().keys().cloned().collect();
+            keys.sort();
+
+            (body, keys)
+        };
+
+        let (_, none) = keys(SeriesPatch::default());
+        assert_eq!(none, ["extendedProperties"], "no times, no text");
+        let (body, only_title) = keys(SeriesPatch {
+            title: true,
+            ..SeriesPatch::default()
+        });
+        assert_eq!(only_title, ["extendedProperties", "summary"]);
+        assert_eq!(body["summary"], event.title);
+        let (_, all) = keys(SeriesPatch {
+            title: true,
+            description: true,
+            location: true,
+        });
+        assert_eq!(
+            all,
+            ["description", "extendedProperties", "location", "summary"]
         );
     }
 

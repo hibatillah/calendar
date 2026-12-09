@@ -3,11 +3,17 @@
 use serde::{Deserialize, Serialize};
 
 mod colors;
+mod event_fields;
 mod preferences;
 mod reminders;
 
 pub use colors::{
     EVENT_COLORS, EventColor, event_color, hex_color, parse_hex_color, readable_foreground,
+};
+pub use event_fields::{
+    Attendee, AttendeeDiff, Availability, Conference, EditScope, EventDetails,
+    MAX_STORED_ATTENDEES, MeetChange, ResponseStatus, SendUpdates, Visibility, diff_attendees,
+    is_plausible_email, merged_attendees, series_attendees,
 };
 pub use preferences::{
     CalendarPreferences, ExtraZone, MAX_EXTRA_ZONES, MAX_ZONE_LABEL_CHARS, PreferenceError,

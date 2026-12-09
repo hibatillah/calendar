@@ -1,6 +1,7 @@
 //! Pure calendar domain: event types, time rules and week/day layout. No GUI, HTTP or storage.
 
 pub mod layout;
+pub mod recurrence;
 
 use chrono::{DateTime, Datelike, Duration, LocalResult, NaiveDate, NaiveTime, TimeZone, Utc};
 use chrono_tz::Tz;

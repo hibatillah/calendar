@@ -366,7 +366,7 @@ fn an_edit_outdates_the_far_copy_and_the_next_load_reads_it_again() {
 
     let start = in_days(2);
     rig.inner.run_write(
-        QueuedWrite {
+        QueuedWrite::Edit {
             request: WriteRequest {
                 account_id: "a".into(),
                 calendar_id: "work".into(),
@@ -386,7 +386,11 @@ fn an_edit_outdates_the_far_copy_and_the_next_load_reads_it_again() {
                     read_only: false,
                 }),
             },
-            reminders: None,
+            extras: brief_sync::EventExtras {
+                reminders: None,
+                ..Default::default()
+            }
+            .into(),
         },
         &mut rig.syncer,
         &mut rig.store,

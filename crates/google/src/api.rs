@@ -3,24 +3,23 @@
 use crate::{
     Error, Google, check,
     mapping::{
-        Calendar, CalendarEntry, EventChange, GoogleEvent, RawCalendarEntry, RawEvent,
+        Calendar, CalendarEntry, EventChange, EventParts, GoogleEvent, RawCalendarEntry, RawEvent,
         calendar_color_body, draft_provider_id, event_body, event_color_body, local_day_start,
         map_event, provider_id,
     },
     parse,
 };
 use brief_calendar::CalendarEvent;
-use brief_model::EventReminders;
 use chrono::{DateTime, SecondsFormat, Utc};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, de::DeserializeOwned};
 
-/// Partial responses keep pages small: attendees, conference data and the like are never downloaded.
+/// Partial responses keep pages small: only the parts the app uses are downloaded.
 const CALENDAR_FIELDS: &str =
     "nextPageToken,items(id,summary,primary,accessRole,backgroundColor,timeZone,defaultReminders)";
 /// The same entry fields for the answer to a single-entry patch.
 const CALENDAR_ENTRY_FIELDS: &str = "id,summary,primary,accessRole,backgroundColor,timeZone";
-const EVENT_FIELDS: &str = "nextPageToken,nextSyncToken,items(id,etag,status,summary,description,location,start,end,updated,eventType,recurringEventId,colorId,reminders,extendedProperties/private)";
+const EVENT_FIELDS: &str = "nextPageToken,nextSyncToken,items(id,etag,status,summary,description,location,start,end,updated,eventType,recurringEventId,colorId,reminders,extendedProperties/private,attendees(email,displayName,responseStatus,organizer,self,optional,resource,comment,additionalGuests),attendeesOmitted,transparency,visibility,hangoutLink,conferenceData(conferenceSolution(key(type),name),entryPoints(entryPointType,uri,label),createRequest(status(statusCode))),organizer(email,self),recurrence)";
 const PAGE_SIZE: &str = "250";
 /// Page size and page limit of [`Google::events_in_window`]: a window never costs more requests.
 const WINDOW_PAGE_SIZE: usize = 250;
@@ -221,14 +220,18 @@ impl Google {
     }
 
     /// Creates with a stable id derived from the draft's UUID. A retry of the same `operation_id`
-    /// after an unknown outcome returns the event that the first attempt created. `reminders` are
-    /// sent with the event; `None` leaves them to the calendar's defaults.
+    /// after an unknown outcome returns the event that the first attempt created. `parts` carry
+    /// what goes along (reminders, guests, a repeat rule, a Meet, availability, visibility and
+    /// who is told); the reminders `None` leave to the calendar's defaults.
+    ///
+    /// A repeating event comes back as its series master (see `EventDetails::is_series_master`),
+    /// not as an occurrence.
     pub fn create_event(
         &self,
         access_token: &str,
         calendar: &Calendar,
         event: &CalendarEvent,
-        reminders: Option<&EventReminders>,
+        parts: &EventParts,
         operation_id: &str,
     ) -> Result<GoogleEvent, Error> {
         require_writable(calendar)?;
@@ -238,14 +241,17 @@ impl Google {
             self.display_zone,
             operation_id,
             Some(&provider_id),
-            reminders,
+            parts,
         );
-        let result = self
+        let mut request = self
             .agent
             .post(&self.events_url(calendar, None))
             .header("Authorization", bearer(access_token))
-            .query("sendUpdates", "all")
-            .send_json(&body);
+            .query("sendUpdates", parts.send_updates_name());
+        if let Some(version) = parts.conference_data_version() {
+            request = request.query("conferenceDataVersion", version);
+        }
+        let result = request.send_json(&body);
 
         match parse::<RawEvent>(result) {
             Err(Error::Conflict) => self.reconcile(
@@ -261,23 +267,24 @@ impl Google {
 
     /// Patches with `If-Match: etag`. A stale ETag is `Error::PreconditionFailed`, unless the event
     /// already carries this `operation_id`, which means the same write was applied earlier.
-    /// `reminders: None` leaves the event's reminders as they are. `notify_guests` is
-    /// `sendUpdates=all` when true and `none` when false: pass false when nothing the guests see
-    /// changes (a reminders-only edit), so Google sends no invitation update.
-    #[expect(clippy::too_many_arguments, reason = "one request, every part named")]
+    /// Parts that are `None` leave the event's reminders, guests, recurrence and so on as they are.
+    /// `parts.send_updates` is `sendUpdates`: `none` when nothing the guests see changes (a
+    /// reminders-only edit) or the user chose not to tell them.
+    ///
+    /// `event.event_id` may be the id of a series master (built with `event_id_for`) together with
+    /// `parts.series_patch`: that changes the whole series, with only the fields it names.
     pub fn update_event(
         &self,
         access_token: &str,
         calendar: &Calendar,
         event: &CalendarEvent,
-        reminders: Option<&EventReminders>,
+        parts: &EventParts,
         etag: &str,
         operation_id: &str,
-        notify_guests: bool,
     ) -> Result<GoogleEvent, Error> {
         require_writable(calendar)?;
         let provider_id = provider_id(calendar, &event.event_id)?;
-        let body = event_body(event, self.display_zone, operation_id, None, reminders);
+        let body = event_body(event, self.display_zone, operation_id, None, parts);
 
         self.patch_event(
             access_token,
@@ -285,9 +292,39 @@ impl Google {
             provider_id,
             etag,
             operation_id,
-            if notify_guests { "all" } else { "none" },
+            parts,
             &body,
         )
+    }
+
+    /// Moves an event to another calendar of the same account (`events.move`: it changes the
+    /// organizer; only `default` events can move, which `CalendarEvent::read_only` already
+    /// covers). The answer is the event as it is in `destination`, with a new cache id. Moving
+    /// needs no ETag, so the caller checks staleness itself. `send_updates` says who is told about
+    /// the new organizer.
+    pub fn move_event(
+        &self,
+        access_token: &str,
+        source: &Calendar,
+        event_id: &str,
+        destination: &Calendar,
+        send_updates: brief_model::SendUpdates,
+    ) -> Result<GoogleEvent, Error> {
+        require_writable(source)?;
+        require_writable(destination)?;
+        let provider_id = provider_id(source, event_id)?;
+        let result = self
+            .agent
+            .post(&format!(
+                "{}/move",
+                self.events_url(source, Some(provider_id))
+            ))
+            .header("Authorization", bearer(access_token))
+            .query("destination", &destination.id)
+            .query("sendUpdates", send_updates.google_name())
+            .send_empty();
+
+        self.mapped(parse::<RawEvent>(result)?, destination)
     }
 
     /// Sets the event's own colour (`color_id` is Google's `colorId`), or clears it with `None`.
@@ -312,7 +349,10 @@ impl Google {
             provider_id,
             etag,
             operation_id,
-            "none",
+            &EventParts {
+                send_updates: Some(brief_model::SendUpdates::None),
+                ..EventParts::default()
+            },
             &body,
         )
     }
@@ -352,16 +392,19 @@ impl Google {
         provider_id: &str,
         etag: &str,
         operation_id: &str,
-        send_updates: &str,
+        parts: &EventParts,
         body: &serde_json::Value,
     ) -> Result<GoogleEvent, Error> {
-        let result = self
+        let mut request = self
             .agent
             .patch(&self.events_url(calendar, Some(provider_id)))
             .header("Authorization", bearer(access_token))
             .header("If-Match", etag)
-            .query("sendUpdates", send_updates)
-            .send_json(body);
+            .query("sendUpdates", parts.send_updates_name());
+        if let Some(version) = parts.conference_data_version() {
+            request = request.query("conferenceDataVersion", version);
+        }
+        let result = request.send_json(body);
 
         match parse::<RawEvent>(result) {
             Err(Error::PreconditionFailed) => self.reconcile(

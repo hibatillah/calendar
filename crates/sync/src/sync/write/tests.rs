@@ -6,6 +6,7 @@ use serde_json::json;
 use support::{DRAFT_ID, Writes, draft, harness};
 
 mod colors;
+mod event_fields;
 mod reminders;
 mod support;
 

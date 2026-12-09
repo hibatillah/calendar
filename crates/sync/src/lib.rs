@@ -16,14 +16,15 @@ pub use brief_platform::migrate::{MigrateError, Outcome as MigrationOutcome};
 pub use connectivity::Reachability;
 pub use migrate::migrate_legacy_data;
 pub use store::{
-    CachedEvent, CachedMail, CalendarDefaultReminders, ENCRYPTED_BUILD, Encryption, MailCursor,
-    Operation, OperationKind, OperationState, SendRecord, SendState, Store, SyncState,
-    UpcomingCache, UpcomingState,
+    AttendeeSuggestion, CachedEvent, CachedMail, CalendarDefaultReminders, ENCRYPTED_BUILD,
+    Encryption, LocationSuggestion, MailCursor, Operation, OperationKind, OperationState,
+    SendRecord, SendState, SeriesRecord, Store, SyncState, UpcomingCache, UpcomingState,
 };
 pub use sync::{
-    AccountOutcome, CalendarColorRequest, Change, EventColorRequest, MAIL_WINDOW, MailOutcome,
-    MailReport, PAST as CACHE_PAST, SendError, SendReceipt, SendRequest, Syncer, UPCOMING_CAP,
-    UPCOMING_HORIZON, UPCOMING_MAX_AGE, UpcomingRefresh, WriteError, WriteRequest, Written,
+    AccountOutcome, CalendarColorRequest, Change, EditOutcome, EventColorRequest, EventExtras,
+    FUTURE as CACHE_FUTURE, MAIL_WINDOW, MailOutcome, MailReport, MoveRequest, PAST as CACHE_PAST,
+    SendError, SendReceipt, SendRequest, Syncer, UPCOMING_CAP, UPCOMING_HORIZON, UPCOMING_MAX_AGE,
+    UpcomingRefresh, WriteError, WriteRequest, Written,
 };
 pub use zone::{align_cache_zone, system_zone};
 

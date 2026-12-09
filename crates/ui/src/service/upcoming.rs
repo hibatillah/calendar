@@ -1,7 +1,7 @@
 //! The calendar events list: what one calendar has from today to about five years ahead, for the
 //! panel that opens when a calendar row is clicked.
 //!
-//! Inside the cache window (about 30 days back to 180 ahead) the list is the synced cache, so edits,
+//! Inside the cache window (a year back to a year ahead) the list is the synced cache, so edits,
 //! pending writes and deletions show at once. Beyond it the list is the calendar's own on-demand
 //! read (`brief_sync::Syncer::refresh_upcoming`), stored apart from the sync and read-only here: an
 //! event the cache does not hold cannot be edited. The read runs on the sync thread like a write,

@@ -1,0 +1,42 @@
+# Version updates: one pull request per month (on the 1st, 06:00 Jakarta) per ecosystem, grouped.
+# Security updates are separate: GitHub opens them as soon as an advisory exists, outside this schedule and
+# ungrouped. Their switch is in the repository settings (Settings > Advanced Security > Dependabot).
+version: 2
+
+updates:
+  # The Cargo workspace at the root (Cargo.lock).
+  # Dependabot cannot group Cargo crates by `dependency-type` (only bundler, composer, mix, maven, npm and pip
+  # support it), so the development group lists the crates that only the tests use. A crate matching several
+  # groups goes to the first one listed, so the development group must stay above the catch-all. Add a crate
+  # here when it is added under [dev-dependencies] only.
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: monthly
+      time: "06:00"
+      timezone: Asia/Jakarta
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      development-dependencies:
+        applies-to: version-updates
+        patterns: ["base64", "percent-encoding"]
+      production-dependencies:
+        applies-to: version-updates
+        patterns: ["*"]
+
+  # The actions used by .github/workflows.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+      time: "06:00"
+      timezone: Asia/Jakarta
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore(ci)"
+    groups:
+      actions:
+        applies-to: version-updates
+        patterns: ["*"]

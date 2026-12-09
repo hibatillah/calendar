@@ -1,7 +1,12 @@
 //! Credential Manager backend: generic credentials persisted for the local machine user.
 
 use super::VaultError;
-use std::{ffi::OsStr, os::windows::ffi::OsStrExt, ptr, slice};
+use std::{
+    ffi::OsStr,
+    os::windows::ffi::OsStrExt,
+    ptr, slice,
+    sync::{Mutex, MutexGuard, PoisonError},
+};
 use windows::{
     Win32::Security::Credentials::{
         CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredDeleteW, CredEnumerateW,
@@ -11,6 +16,16 @@ use windows::{
 };
 
 const ERROR_NOT_FOUND: u32 = 1168;
+
+/// Credential Manager calls made from several threads at once can lose a write: the entry is saved
+/// and reported as written, then reads as missing. One call at a time in this process avoids it.
+static CREDENTIAL_STORE: Mutex<()> = Mutex::new(());
+
+fn one_call_at_a_time() -> MutexGuard<'static, ()> {
+    CREDENTIAL_STORE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
 
 fn wide(value: &str) -> Vec<u16> {
     OsStr::new(value).encode_wide().chain([0]).collect()
@@ -29,6 +44,7 @@ pub fn write(target: &str, user: &str, blob: &[u8]) -> Result<(), VaultError> {
         UserName: PWSTR(user.as_mut_ptr()),
         ..Default::default()
     };
+    let _only = one_call_at_a_time();
     // SAFETY: every pointer in `credential` points into a local that outlives the call.
     let result = unsafe { CredWriteW(&credential, 0) };
 
@@ -38,6 +54,7 @@ pub fn write(target: &str, user: &str, blob: &[u8]) -> Result<(), VaultError> {
 pub fn read(target: &str) -> Result<Option<Vec<u8>>, VaultError> {
     let target = wide(target);
     let mut found: *mut CREDENTIALW = ptr::null_mut();
+    let _only = one_call_at_a_time();
     // SAFETY: `target` is NUL-terminated and `found` is a valid out pointer.
     let read = unsafe { CredReadW(PCWSTR(target.as_ptr()), CRED_TYPE_GENERIC, None, &mut found) };
     if let Err(error) = read {
@@ -71,6 +88,7 @@ pub fn read(target: &str) -> Result<Option<Vec<u8>>, VaultError> {
 
 pub fn delete(target: &str) -> Result<(), VaultError> {
     let target = wide(target);
+    let _only = one_call_at_a_time();
     // SAFETY: `target` is NUL-terminated.
     let result = unsafe { CredDeleteW(PCWSTR(target.as_ptr()), CRED_TYPE_GENERIC, None) };
 
@@ -84,6 +102,7 @@ pub fn delete(target: &str) -> Result<(), VaultError> {
 pub fn list(prefix: &str) -> Result<Vec<String>, VaultError> {
     let filter = wide(&format!("{prefix}*"));
     let (mut count, mut found): (u32, *mut *mut CREDENTIALW) = (0, ptr::null_mut());
+    let _only = one_call_at_a_time();
     // SAFETY: `filter` is NUL-terminated; `count` and `found` are valid out pointers.
     let enumerated =
         unsafe { CredEnumerateW(PCWSTR(filter.as_ptr()), None, &mut count, &mut found) };

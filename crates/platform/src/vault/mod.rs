@@ -160,6 +160,46 @@ mod tests {
     }
 
     #[test]
+    fn writes_from_several_threads_are_all_readable_afterwards() {
+        const THREADS: usize = 16;
+        const ROUNDS: usize = 3;
+        let vault = std::sync::Arc::new(Vault::new(&format!(
+            "brief.test.threads.{}",
+            uuid::Uuid::new_v4()
+        )));
+        let workers: Vec<_> = (0..THREADS)
+            .map(|worker| {
+                let vault = vault.clone();
+                std::thread::spawn(move || {
+                    let key = format!("account-{worker}");
+                    let mut unreadable = 0;
+                    for _ in 0..ROUNDS {
+                        let secret = Secret {
+                            refresh_token: format!("token-{worker}"),
+                            scope: "scope".into(),
+                        };
+                        vault.save(&key, &secret).unwrap();
+                        if !vault.contains(&key).unwrap() {
+                            unreadable += 1;
+                        }
+                        vault.delete(&key).unwrap();
+                    }
+
+                    unreadable
+                })
+            })
+            .collect();
+        let results: Vec<_> = workers.into_iter().map(|worker| worker.join()).collect();
+        // A worker that panicked part-way leaves its entry behind; the store is shared and small.
+        for key in vault.keys().unwrap_or_default() {
+            let _ = vault.delete(&key);
+        }
+        let unreadable: usize = results.into_iter().map(|result| result.unwrap()).sum();
+
+        assert_eq!(unreadable, 0, "a saved entry must read back at once");
+    }
+
+    #[test]
     fn text_values_are_stored_apart_from_account_secrets() {
         let vault = Vault::new(&format!("brief.test.{}", uuid::Uuid::new_v4()));
 

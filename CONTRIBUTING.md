@@ -119,7 +119,7 @@ MSI authoring is in `installer/windows/Brief.wxs`. Install .NET SDK 8, then `dot
 
 CI also runs on every push to `main`, so direct merges are checked.
 
-To release, bump `version` in the root `Cargo.toml`, merge to `main`, then run `git tag vX.Y.Z && git push origin vX.Y.Z`. `.github/workflows/release.yml` runs on the tag. It fails unless the commit is on `main` and the tag equals `v<workspace version>`. It then runs fmt, tests and Clippy, builds the ZIP and MSI, tests the MSI, and creates a GitHub Release with both files and `SHA256SUMS.txt`. A suffix such as `v0.2.0-beta.1` makes a pre-release (the MSI version is still `0.2.0`). Release notes use GitHub's generated notes and the `.github/release.yml` categories.
+To release, bump `version` in the root `Cargo.toml`, merge to `main`, then run `git tag vX.Y.Z && git push origin vX.Y.Z`. `.github/workflows/release.yml` runs on the tag. It fails unless the commit is on `main` and the tag equals `v<workspace version>`. It then runs fmt, tests and Clippy, builds the ZIP and MSI, tests the MSI, and creates a GitHub Release with `brief-<tag>-windows-x64.msi` and `brief-<tag>-windows-x64.zip`, each with its own `.sha256` file. A suffix such as `v0.2.0-beta.1` makes a pre-release (the MSI version is still `0.2.0`). Release notes use GitHub's generated notes and the `.github/release.yml` categories.
 
 The MSI version comes from the tag, so an installed local dev build (1.12.x) must be uninstalled before installing a 0.x release; Windows Installer treats it as a downgrade.
 

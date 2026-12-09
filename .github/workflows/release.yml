@@ -69,8 +69,12 @@ jobs:
       - name: Write checksums
         run: |
           cd dist
-          sha256sum brief-windows-x64.zip brief-windows-x64.msi > SHA256SUMS.txt
-          cat SHA256SUMS.txt
+          cp brief-windows-x64.msi "brief-$GITHUB_REF_NAME-windows-x64.msi"
+          cp brief-windows-x64.zip "brief-$GITHUB_REF_NAME-windows-x64.zip"
+          for file in "brief-$GITHUB_REF_NAME-windows-x64.msi" "brief-$GITHUB_REF_NAME-windows-x64.zip"; do
+            sha256sum "$file" > "$file.sha256"
+            cat "$file.sha256"
+          done
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
@@ -83,7 +87,10 @@ jobs:
           prerelease_flag=""
           if [[ "$GITHUB_REF_NAME" == *-* ]]; then prerelease_flag="--prerelease"; fi
           gh release create "$GITHUB_REF_NAME" \
-            dist/brief-windows-x64.zip dist/brief-windows-x64.msi dist/SHA256SUMS.txt \
+            "dist/brief-$GITHUB_REF_NAME-windows-x64.msi" \
+            "dist/brief-$GITHUB_REF_NAME-windows-x64.msi.sha256" \
+            "dist/brief-$GITHUB_REF_NAME-windows-x64.zip" \
+            "dist/brief-$GITHUB_REF_NAME-windows-x64.zip.sha256" \
             --verify-tag \
             --title "Brief $GITHUB_REF_NAME" \
             --generate-notes \

@@ -322,7 +322,7 @@ pub(crate) fn fit_height(current: Area, work: Area, edge: Edge, height: f32) -> 
 }
 
 /// Width of the tray flyout (a compact card).
-const FLYOUT_WIDTH: f32 = 300.0;
+const FLYOUT_WIDTH: f32 = 312.0;
 /// The flyout is this tall at most (it scrolls inside beyond that). It opens at the height of its
 /// content (`app::flyout_height_for`); `fit_flyout` only corrects a later change of the data.
 pub const FLYOUT_HEIGHT: f32 = 620.0;

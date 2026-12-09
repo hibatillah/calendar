@@ -9,3 +9,4 @@
 - [Cargo target location](feedback_cargo_target_location.md) — target dirs go under C:\Users\hibat\code\cal-target-<name>
 - [Tray flyout white block](project_tray_flyout_white_block.md) — root cause (resize after first snapshot, no redraw) and the fixed-height design
 - [Pass 9 sheet pickers and logo](project_pass9_sheet_pickers_logo.md) — sheet_extras/blocks/popover layout, submit_with_extras, b logo assets
+- [Pass 10 flyout redesign](project_pass10_flyout_redesign.md) — agenda.rs body states, demo flags, debug_selector note, capture denied

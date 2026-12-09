@@ -30,7 +30,8 @@ struct Request {
 impl Request {
     /// `--agenda`, `--settings[=page]` and `--new-event` (the tray menu),
     /// `--setup=client|signing-in|done` (first launch, demo data) and, for reviewing screens
-    /// without a Google account, `--demo`, `--demo=reconnect` and `--demo=empty`. Unknown
+    /// without a Google account, `--demo`, `--demo=reconnect`, `--demo=empty` and, with `--agenda`, `--demo=quiet` and
+    /// `--demo=signed-out`. Unknown
     /// arguments are ignored.
     fn from_arguments(arguments: impl Iterator<Item = String>) -> Self {
         let mut request = Self::default();
@@ -63,6 +64,14 @@ impl Request {
                 "--demo=empty" => {
                     request.launch.demo = true;
                     request.launch.empty = true;
+                }
+                "--demo=quiet" => {
+                    request.launch.demo = true;
+                    request.launch.quiet = true;
+                }
+                "--demo=signed-out" => {
+                    request.launch.demo = true;
+                    request.launch.signed_out = true;
                 }
                 "--demo=reconnect" => {
                     request.launch.demo = true;
@@ -135,20 +144,30 @@ fn main() {
             let mut initial = service::Model::default();
             if demo {
                 let setup = request.launch.setup.as_deref();
-                let variant =
-                    if request.launch.empty || matches!(setup, Some("client" | "signing-in")) {
-                        demo::Variant::Empty
-                    } else if request.launch.reconnect {
-                        demo::Variant::Reconnect
-                    } else {
-                        demo::Variant::Healthy
-                    };
+                // The flyout's "nothing planned" has accounts but no events, so `--demo=empty
+                // --agenda` keeps the healthy accounts and clears the events below.
+                let no_accounts = (request.launch.empty && !request.agenda)
+                    || request.launch.signed_out
+                    || matches!(setup, Some("client" | "signing-in"));
+                let variant = if no_accounts {
+                    demo::Variant::Empty
+                } else if request.launch.reconnect {
+                    demo::Variant::Reconnect
+                } else {
+                    demo::Variant::Healthy
+                };
                 let today = chrono::Utc::now().with_timezone(&demo::ZONE).date_naive();
                 let mut snapshot = demo::snapshot_for(variant, today, preferences.sunday_first);
                 if request.agenda && variant == demo::Variant::Healthy {
-                    snapshot
-                        .events
-                        .extend(demo::flyout_events(chrono::Utc::now()));
+                    if request.launch.empty || request.launch.quiet {
+                        snapshot.events.clear();
+                    }
+                    if !request.launch.empty {
+                        snapshot.events.extend(demo::flyout_events(
+                            chrono::Utc::now(),
+                            request.launch.quiet,
+                        ));
+                    }
                 }
                 initial.snapshot = Arc::new(snapshot);
                 initial.snapshot_loaded = true;
@@ -244,6 +263,16 @@ fn apply_to_main(launch: Launch, context: &mut App) {
             })
         });
     }
+}
+
+/// Settings of the flyout (the gear, Connect Google): the main window opened on `page`.
+pub fn open_settings(page: &str, context: &mut App) {
+    let launch = Launch {
+        settings: Some(page.to_owned()),
+        demo: context.global::<DesktopState>().launch.demo,
+        ..Launch::default()
+    };
+    apply_to_main(launch, context);
 }
 
 /// "New event" of the flyout: the main window with an empty event form.

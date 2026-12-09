@@ -335,8 +335,8 @@ fn demo_upcoming(
 }
 
 /// Events around `now` for the tray flyout in the demo: one running, one next (with a location),
-/// later ones today, an all-day event, and some tomorrow.
-pub fn flyout_events(now: DateTime<Utc>) -> Vec<CalendarEvent> {
+/// later ones today, an all-day event, and some tomorrow; `tomorrow_only` keeps just tomorrow's.
+pub fn flyout_events(now: DateTime<Utc>, tomorrow_only: bool) -> Vec<CalendarEvent> {
     let make = |title: &str, start: DateTime<Utc>, minutes: i64, all_day: bool, location: &str| {
         let work = WORK_TITLES.contains(&title);
         let (account_id, color_index) = if work { (WORK, 2) } else { (PERSONAL, 0) };
@@ -357,7 +357,7 @@ pub fn flyout_events(now: DateTime<Utc>) -> Vec<CalendarEvent> {
     };
     let today = now.with_timezone(&ZONE).date_naive();
     let midnight = |days: i64| resolve_local(today + Duration::days(days), 0, ZONE).unwrap();
-    vec![
+    let mut events = vec![
         make("Company offsite", midnight(0), 24 * 60, true, ""),
         make("Design review", now - Duration::minutes(20), 45, false, ""),
         make(
@@ -389,7 +389,13 @@ pub fn flyout_events(now: DateTime<Utc>) -> Vec<CalendarEvent> {
             false,
             "",
         ),
-    ]
+    ];
+    if tomorrow_only {
+        let tomorrow = midnight(1);
+        events.retain(|event| event.start >= tomorrow);
+    }
+
+    events
 }
 
 #[cfg(test)]

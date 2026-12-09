@@ -7,15 +7,17 @@
 
 mod accounts;
 mod agenda;
+pub use agenda::flyout_height_for;
 mod calendar_page;
 mod chrome;
 mod colors;
+mod commands;
 mod compose;
 mod consent;
 mod controls;
 mod delete_confirm;
 mod details;
-mod editor;
+mod event_sheet;
 mod form_place;
 mod form_time;
 mod gestures;
@@ -30,6 +32,10 @@ mod reminders;
 mod selection;
 mod settings;
 mod setup;
+mod sheet_blocks;
+mod sheet_extras;
+mod sheet_pick;
+mod sheet_popover;
 mod shell;
 mod sidebar;
 mod timeline;
@@ -46,8 +52,8 @@ use brief_calendar::layout::range_layout;
 use brief_model::Module;
 use chrono::{Datelike, Duration, NaiveDate, Timelike, Utc};
 use chrono_tz::Tz;
-use controls::{button, calendar_row, calendar_toggle, nav_button, note, popover};
-use editor::Editor;
+use controls::{button, calendar_row, nav_button, note};
+use event_sheet::EventSheet;
 use gestures::{Gesture, GestureKind};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::{prelude::*, *};
@@ -70,7 +76,6 @@ pub(super) enum GridView {
     Week,
     Month,
 }
-const RECURRING_NOTE: &str = "Recurring event: changes apply to this occurrence only.";
 
 /// What the process was asked to show first; set from the command line.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -175,8 +180,8 @@ pub struct Shell {
     week_days: i64,
     day_view_days: i64,
     day_count_open: bool,
+    day_count_input: Option<Entity<InputState>>,
     /// The last request was outside the limits, so the popover stresses its hint.
-    day_count_limited: bool,
     zone_menu: Option<zones::ZoneMenu>,
     hover_slot: Option<(i64, u32)>,
     multi_selected: Vec<String>,
@@ -200,12 +205,15 @@ pub struct Shell {
     month_anchor: Option<NaiveDate>,
     /// The "···" menu of a sidebar calendar: its key and where it opened.
     calendar_menu: Option<(String, Point<Pixels>)>,
+    /// The swatches under the Color row of the calendar menu are open.
+    calendar_menu_colors: bool,
     /// The docked calendar events panel (`upcoming.rs`), while a calendar's row has opened it.
     upcoming_panel: Option<upcoming::UpcomingPanel>,
     /// Where the event form sits (`form_place.rs`): its dock side, a header drag in progress, the
     /// corner it was drawn at and the bounds of its event block from the last frame.
     form_dock: Option<form_place::Side>,
     form_drag: Option<form_place::FormDrag>,
+    form_anim: Option<form_place::FormAnim>,
     form_origin: std::cell::Cell<(f32, f32)>,
     form_height: std::rc::Rc<std::cell::Cell<f32>>,
     event_anchor: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
@@ -213,7 +221,7 @@ pub struct Shell {
     event_menu: Option<details::EventMenu>,
     timezone: Tz,
     selected: Option<CalendarEvent>,
-    editor: Option<Editor>,
+    sheet: Option<EventSheet>,
     gesture: Option<Gesture>,
     /// Writes sent and not finished; see `writes.rs`.
     writes: Vec<InFlight>,
@@ -350,7 +358,7 @@ impl Shell {
             week_days: 7,
             day_view_days: 1,
             day_count_open: false,
-            day_count_limited: false,
+            day_count_input: None,
             zone_menu: None,
             hover_slot: None,
             multi_selected: Vec::new(),
@@ -366,16 +374,18 @@ impl Shell {
             month_scroll: 0.0,
             month_anchor: None,
             calendar_menu: None,
+            calendar_menu_colors: false,
             upcoming_panel: None,
             form_dock: None,
             form_drag: None,
+            form_anim: None,
             form_origin: Default::default(),
             form_height: Default::default(),
             event_anchor: Default::default(),
             event_menu: None,
             timezone,
             selected: None,
-            editor: None,
+            sheet: None,
             gesture: None,
             writes: Vec::new(),
             write_notice: None,
@@ -616,7 +626,7 @@ impl Shell {
                 self.preferences.save();
             }
             self.selected = None;
-            self.editor = None;
+            self.sheet = None;
             self.event_menu = None;
             self.reset_overlays();
             tracing::info!(action = "module_switched", module = module.label());
@@ -635,6 +645,8 @@ mod panel_tests;
 mod polish_tests;
 #[cfg(all(test, feature = "ui-tests"))]
 mod review_tests;
+#[cfg(all(test, feature = "ui-tests"))]
+mod sheet_tests;
 #[cfg(all(test, feature = "ui-tests"))]
 mod tests;
 #[cfg(all(test, feature = "ui-tests"))]

@@ -38,7 +38,7 @@ pub fn icon_button_tinted(
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(RADIUS_MD))
+        .rounded(px(RADIUS_LG))
         .hover(|style| style.bg(rgb(p().hover)))
         .child(icon(path, 15.0, color))
 }
@@ -86,21 +86,6 @@ pub fn raised_shadow() -> Vec<BoxShadow> {
         spread_radius: px(0.0),
         inset: false,
     }]
-}
-
-/// The 1 px border ring of a raised control drawn as a shadow, so it adds no layout width, plus
-/// the raised drop. Used by groups of buttons that share one outline.
-pub fn raised_ring_shadow() -> Vec<BoxShadow> {
-    let mut shadows = vec![BoxShadow {
-        color: rgb(p().border).into(),
-        offset: point(px(0.0), px(0.0)),
-        blur_radius: px(0.0),
-        spread_radius: px(1.0),
-        inset: false,
-    }];
-    shadows.extend(raised_shadow());
-
-    shadows
 }
 
 /// Section label in UPPERCASE: CALENDARS, INBOXES, LABELS, TODAY.
@@ -180,6 +165,37 @@ pub fn menu_item(
         })
 }
 
+/// A menu row with a leading icon, the label and optional trailing content (a muted value, a
+/// chevron, a switch).
+pub fn menu_item_icon(
+    id: impl Into<ElementId>,
+    icon_path: &'static str,
+    label: impl Into<SharedString>,
+    trailing: Option<AnyElement>,
+) -> Stateful<Div> {
+    let palette = p();
+
+    interactive(id)
+        .h(px(30.0))
+        .px(px(10.0))
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(9.0))
+        .rounded(px(RADIUS_MD))
+        .hover(|style| style.bg(rgb(palette.menu_hover)))
+        .child(
+            div()
+                .w(px(16.0))
+                .flex_shrink_0()
+                .flex()
+                .justify_center()
+                .child(icon(icon_path, 14.0, palette.muted)),
+        )
+        .child(div().flex_1().min_w_0().truncate().child(label.into()))
+        .children(trailing)
+}
+
 /// The tooltip of an icon button, by id; empty for none.
 fn nav_label(id: &str) -> &'static str {
     match id {
@@ -191,7 +207,8 @@ fn nav_label(id: &str) -> &'static str {
         "add-settings-account" => "Add Google account",
         "close-editor" | "compose-close" | "mail-notice-dismiss" => "Close",
         "agenda-open-icon" => "Open Brief",
-        "edit-event-icon" => "Edit event",
+        "sheet-more" => "More",
+        "sheet-panel" => "Not available yet",
         "calendar-help" => "Help",
         "close-settings" => "Close",
         _ => "",
@@ -222,7 +239,7 @@ pub fn nav_button(id: &'static str, path: &'static str, icon_size: f32) -> State
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(RADIUS_MD))
+        .rounded(px(RADIUS_LG))
         .hover(|style| style.bg(rgb(p().hover)))
         .child(icon(path, icon_size, p().muted))
 }
@@ -246,8 +263,8 @@ pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> State
         .child(label.into())
 }
 
-/// Secondary button of the top toolbar: the surface fill with a 1 px border ring and the raised
-/// shadow, so it never blends into the row. 28 px.
+/// Secondary button of the top toolbar: the surface fill with a 1 px border and no shadow, 28 px.
+/// The view dropdown, Today and the previous/next group all share this look.
 pub fn secondary_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
     secondary_shell(interactive(id))
         .px(px(10.0))
@@ -276,7 +293,6 @@ fn secondary_shell(element: Stateful<Div>) -> Stateful<Div> {
         .border_1()
         .border_color(rgb(palette.border))
         .bg(rgb(palette.surface))
-        .shadow(raised_shadow())
         .text_size(px(13.0))
         .font_weight(FontWeight::MEDIUM)
         .text_color(rgb(palette.foreground))
@@ -350,50 +366,6 @@ pub fn disabled_because(element: Stateful<Div>, reason: &'static str) -> Statefu
             .cursor_default()
             .occlude(),
     )
-}
-
-/// Checkbox state: `Mixed` is an account whose calendars are only partly shown.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum CheckState {
-    Off,
-    On,
-    Mixed,
-}
-
-/// Checkbox in the calendar or account colour; filled when `checked`.
-pub fn checkbox(color: u32, checked: bool) -> Div {
-    checkbox_state(
-        color,
-        if checked {
-            CheckState::On
-        } else {
-            CheckState::Off
-        },
-    )
-}
-
-/// 16 px box (radius 5) with a 1.5 px edge in `color`; filled with a check, or a dash when mixed.
-pub fn checkbox_state(color: u32, state: CheckState) -> Div {
-    div()
-        .size(px(16.0))
-        .flex_shrink_0()
-        .rounded(px(5.0))
-        .border(px(1.5))
-        .border_color(rgb(color))
-        .flex()
-        .items_center()
-        .justify_center()
-        .when(state != CheckState::Off, |element| {
-            element.bg(rgb(color)).child(icon(
-                if state == CheckState::Mixed {
-                    "icons/minus.svg"
-                } else {
-                    "icons/check.svg"
-                },
-                11.0,
-                0xffffff,
-            ))
-        })
 }
 
 /// The visual of an on/off switch (32 x 18, 14 px knob): the primary track when on. Wrap it in a
@@ -742,6 +714,7 @@ pub fn setting_row(
                 .child(
                     div()
                         .text_size(px(13.0))
+                        .line_height(px(16.0))
                         .font_weight(FontWeight::MEDIUM)
                         .child(title.into()),
                 )
@@ -750,7 +723,7 @@ pub fn setting_row(
                         div()
                             .mt(px(2.0))
                             .text_size(px(11.5))
-                            .line_height(px(17.0))
+                            .line_height(px(15.0))
                             .text_color(rgb(p().muted))
                             .child(description),
                     )
@@ -771,63 +744,118 @@ pub fn setting_rows(rows: impl IntoIterator<Item = Div>) -> Div {
         }))
 }
 
-/// A group of settings rows: a micro label, an optional muted note, then one card of rows.
+/// A group of settings rows in one card, 16 px above the next group. A `summary` becomes an info
+/// Alert (the group's title and the sentence) directly under the card.
 pub fn setting_group(
     title: impl Into<SharedString>,
     summary: Option<SharedString>,
     rows: impl IntoIterator<Item = Div>,
 ) -> Div {
+    let title = title.into();
+
     div()
-        .mb(px(20.0))
-        .child(div().mb(px(8.0)).ml(px(2.0)).child(micro_label(title)))
+        .mb(px(16.0))
+        .child(setting_card(rows))
         .when_some(summary, |element, summary| {
             element.child(
-                div()
-                    .mb(px(8.0))
-                    .mx(px(2.0))
-                    .text_size(px(11.5))
-                    .line_height(px(17.0))
-                    .text_color(rgb(p().muted))
-                    .child(summary),
+                settings_alert(format!("alert-{title}"), title, summary)
+                    .mt(px(16.0))
+                    .mb_0(),
             )
         })
-        .child(setting_card(rows))
 }
 
-/// One card of settings rows with dividers between them.
+/// A quiet note: a fill close to the settings card's, a hairline border, a muted icon, a title in
+/// the foreground colour and a muted 12 px sentence. 16 px below, like a settings group.
+pub fn settings_alert(
+    id: impl Into<ElementId>,
+    title: impl Into<SharedString>,
+    message: impl Into<SharedString>,
+) -> Stateful<Div> {
+    let palette = p();
+
+    div()
+        .id(id)
+        .mb(px(16.0))
+        .px(px(12.0))
+        .py(px(10.0))
+        .flex()
+        .items_start()
+        .gap(px(10.0))
+        .rounded(px(crate::theme::RADIUS_XL))
+        .border_1()
+        .border_color(rgb(palette.border))
+        .bg(rgb(palette.note_fill()))
+        .child(
+            div()
+                .mt(px(1.0))
+                .child(icon("icons/info.svg", 14.0, palette.muted)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(palette.foreground))
+                        .child(title.into()),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .line_height(px(16.0))
+                        .text_color(rgb(palette.muted))
+                        .child(message.into()),
+                ),
+        )
+}
+
+/// One card of settings rows with dividers between them, on the settings menu's fill.
 pub fn setting_card(rows: impl IntoIterator<Item = Div>) -> Div {
-    card().child(setting_rows(rows))
+    card().bg(rgb(p().sidebar)).child(setting_rows(rows))
 }
 
-/// Segmented choice: 24 px tabs in a 2 px track; the chosen one is raised (surface, border ring and
-/// shadow), the rest sit flat on the track in muted text.
+/// Segmented choice (shadcn Tabs): 24 px tabs on a muted track with a 3 px inset. The chosen tab is
+/// a slightly lighter fill with a 1 px border and no shadow; the rest are muted text on the track.
 pub fn segment(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     selected: bool,
 ) -> Stateful<Div> {
+    let palette = p();
+
     interactive(id)
         .h(px(SEGMENT_HEIGHT))
         .px(px(10.0))
         .flex()
         .items_center()
+        .justify_center()
         .gap(px(6.0))
         .rounded(px(crate::theme::RADIUS_SEGMENT))
+        .border_1()
+        .border_color(transparent_black())
         .text_size(px(13.0))
         .font_weight(FontWeight::MEDIUM)
         .when(selected, |element| {
             element
-                .bg(rgb(p().surface))
-                .border_1()
-                .border_color(rgb(p().border))
-                .text_color(rgb(p().foreground))
-                .shadow(raised_shadow())
+                .bg(rgb(crate::theme::mix(
+                    palette.foreground,
+                    palette.track,
+                    0.08,
+                )))
+                .border_color(rgb(palette.border))
+                .text_color(rgb(palette.foreground))
         })
-        .when(!selected, |element| element.text_color(rgb(p().muted)))
+        .when(!selected, |element| element.text_color(rgb(palette.muted)))
         .child(label.into())
 }
 
-/// Track that holds [`segment`]s.
+/// Track that holds [`segment`]s: its own muted fill, 3 px inset, no shadow.
 pub fn segmented() -> Div {
     div()
         .occlude()
@@ -837,7 +865,7 @@ pub fn segmented() -> Div {
         .flex()
         .flex_shrink_0()
         .gap(px(2.0))
-        .p(px(2.0))
+        .p(px(3.0))
         .rounded(px(RADIUS_LG))
         .bg(rgb(p().track))
 }

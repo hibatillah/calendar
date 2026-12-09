@@ -32,31 +32,11 @@ pub(super) fn calendar_tile(color: u32, filled: bool, feed: bool) -> Div {
 
 /// A calendar row under an account: the tile, the name, the Default tag and the hover "···" menu.
 /// `current` gives it the sidebar's selected fill (its events panel is open).
-pub(super) fn calendar_toggle(
-    identifier: SharedString,
-    title: SharedString,
-    color: u32,
-    visible: bool,
-    default_tag: bool,
-    open_menu: Option<MenuOpener>,
-) -> Stateful<Div> {
-    calendar_row(
-        identifier,
-        title,
-        color,
-        (visible, false, false),
-        default_tag,
-        open_menu,
-        None,
-    )
-}
-
-/// [`calendar_toggle`] with a feed glyph, a current-row fill and a tile of its own.
 pub(super) fn calendar_row(
     identifier: SharedString,
     title: SharedString,
     color: u32,
-    (visible, feed, current): (bool, bool, bool),
+    (visible, feed, current, menu_open): (bool, bool, bool, bool),
     default_tag: bool,
     open_menu: Option<MenuOpener>,
     on_tile: Option<TileClick>,
@@ -74,7 +54,7 @@ pub(super) fn calendar_row(
         .on_mouse_down(MouseButton::Left, |_, _, context| {
             context.stop_propagation()
         })
-        .h(px(28.0))
+        .h(px(30.0))
         .pl(px(8.0))
         .pr(px(4.0))
         .flex()
@@ -124,7 +104,8 @@ pub(super) fn calendar_row(
                     .child("Default"),
             )
         })
-        // The "···" button shows while the pointer is over the row.
+        // The "···" button shows while the pointer is over the row, over the button itself or
+        // while its menu is open. It is transparent rather than hidden, so it keeps its hit box.
         .when_some(open_menu, |row, open_menu| {
             row.child(
                 div()
@@ -140,9 +121,9 @@ pub(super) fn calendar_row(
                     .items_center()
                     .justify_center()
                     .rounded(px(crate::theme::RADIUS_SM))
-                    .invisible()
-                    .group_hover(group, |style| style.visible())
-                    .hover(|style| style.bg(rgb(p().hover)))
+                    .opacity(if menu_open { 1.0 } else { 0.0 })
+                    .group_hover(group, |style| style.opacity(1.0))
+                    .hover(|style| style.opacity(1.0).bg(rgb(p().hover)))
                     .child(crate::widgets::icon(
                         "icons/ellipsis.svg",
                         14.0,
@@ -158,33 +139,4 @@ pub(super) fn note(text: impl Into<SharedString>, color: u32) -> Div {
         .text_size(px(11.0))
         .text_color(rgb(color))
         .child(text.into())
-}
-
-/// The non-modal event overlay: it keeps wheel and pointer events away from the calendar below.
-pub(super) fn popover(content: impl IntoElement) -> impl IntoElement {
-    div()
-        .absolute()
-        .id("event-popover")
-        .top(px(56.0))
-        .right(px(20.0))
-        .bottom(px(20.0))
-        .w(px(360.0))
-        .occlude()
-        .overflow_y_scroll()
-        .on_scroll(|_, _, context| context.stop_propagation())
-        .on_mouse_down(MouseButton::Left, |_, _, context| {
-            context.stop_propagation()
-        })
-        .child(
-            div()
-                .w_full()
-                .max_h(px(640.0))
-                .overflow_hidden()
-                .rounded(px(crate::theme::RADIUS_XL))
-                .bg(rgb(p().popover))
-                .border_1()
-                .border_color(rgb(p().border))
-                .shadow(crate::widgets::overlay_shadow())
-                .child(content),
-        )
 }

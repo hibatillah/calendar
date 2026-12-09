@@ -8,6 +8,11 @@ impl Render for Shell {
     fn render(&mut self, window: &mut Window, context: &mut Context<Self>) -> impl IntoElement {
         let palette = p();
         self.viewport_width = f32::from(window.viewport_size().width);
+        if !self.settings_open && self.module == Module::Calendar {
+            self.ensure_sheet(window, context);
+        }
+        self.tick_form_anim(window);
+        self.sync_day_count_input(window, context);
         let mut root = div()
             .id("brief-app")
             .track_focus(&self.focus)
@@ -32,6 +37,9 @@ impl Render for Shell {
                         && matches!(event.keystroke.key.as_str(), "up" | "down")
                     {
                         app.move_command_selection(event.keystroke.key == "down", context);
+                        return;
+                    }
+                    if app.picker_key(event, context) {
                         return;
                     }
                     if app.event_menu_key(event, window, context) {
@@ -155,15 +163,19 @@ impl Render for Shell {
             })
             .children(self.upcoming_panel_view(context))
             .child(column);
+        if self.selected.is_some() && !self.settings_open && self.module == Module::Calendar {
+            if let Some(zones) = self.snap_zone_previews(window) {
+                root = root.child(zones);
+            }
+            if self.sheet.is_some() {
+                root = root.child(self.sheet_view(window, context));
+            }
+            if let Some(popover) = self.sheet_popover(window, context) {
+                root = root.child(popover);
+            }
+        }
         if self.event_menu.is_some() && !self.settings_open && self.module == Module::Calendar {
             root = root.child(self.event_menu_view(window, context));
-        }
-        if self.selected.is_some() && !self.settings_open && self.module == Module::Calendar {
-            root = if self.editor.is_some() {
-                root.child(self.editor_view(window, context))
-            } else {
-                root.child(self.details(context))
-            };
         }
         if self.mail.composing() && !self.settings_open {
             root = root.child(self.compose_view(context));

@@ -5,7 +5,9 @@ use crate::theme::RADIUS_MD;
 use crate::widgets::icon;
 
 /// Height of one date row of the mini month.
-const MINI_ROW: f32 = 24.0;
+const MINI_ROW: f32 = 28.0;
+/// The today chip of the mini month.
+const TODAY_CHIP: f32 = 24.0;
 
 impl Shell {
     /// Content of the Calendar sidebar column (the shell draws the frame and its width).
@@ -20,9 +22,11 @@ impl Shell {
             .child(self.calendar_sync_status(context))
     }
 
-    /// The sidebar's 50 px top row: hide button, then search (the command bar) and New event.
+    /// The sidebar's 50 px top row: hide button, then search (the command bar) and New event. It
+    /// drags the window.
     fn calendar_search(&self, context: &mut Context<Self>) -> Div {
-        div()
+        // Empty space drags the window; the buttons occlude, so they stop the drag.
+        super::chrome::movable(div())
             .h(px(crate::theme::HEADER_HEIGHT))
             .flex_shrink_0()
             .flex()
@@ -90,7 +94,7 @@ impl Shell {
             .flex_shrink_0()
             .flex()
             .items_center()
-            .gap(px(8.0))
+            .gap(px(2.0))
             .px(px(10.0))
             .pt(px(8.0))
             .pb(px(10.0))
@@ -106,7 +110,14 @@ impl Shell {
                         context.notify();
                     })),
             )
-            .child(div().size(px(6.0)).rounded_full().bg(rgb(color)))
+            .child(
+                div()
+                    .size(px(6.0))
+                    .ml(px(8.0))
+                    .mr(px(6.0))
+                    .rounded_full()
+                    .bg(rgb(color)),
+            )
             .child(div().flex_1().truncate().child(text))
     }
 
@@ -131,6 +142,7 @@ impl Shell {
 
         div()
             .px(px(4.0))
+            .pt(px(20.0))
             .child(
                 div()
                     .h(px(26.0))
@@ -218,7 +230,7 @@ impl Shell {
                             }))
                             .child(
                                 div()
-                                    .size(px(MINI_ROW - 2.0))
+                                    .size(px(TODAY_CHIP))
                                     .flex()
                                     .items_center()
                                     .justify_center()
@@ -241,7 +253,7 @@ impl Shell {
         div()
             .id("account-calendars")
             .px(px(6.0))
-            .pt(px(12.0))
+            .pt(px(22.0))
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
@@ -262,6 +274,7 @@ impl Shell {
                                         context.stop_propagation()
                                     })
                                     .h(px(26.0))
+                                    .mb(px(6.0))
                                     .px(px(8.0))
                                     .flex()
                                     .items_center()
@@ -324,12 +337,16 @@ impl Shell {
                                                 calendar.writable,
                                             ),
                                             current,
+                                            self.calendar_menu
+                                                .as_ref()
+                                                .is_some_and(|(key, _)| key == &calendar.key),
                                         ),
                                         self.snapshot.calendar_extras(&calendar.key).is_default,
                                         Some(Box::new(context.listener(
                                             move |app, event: &MouseDownEvent, _, context| {
                                                 app.calendar_menu =
                                                     Some((menu_key.clone(), event.position));
+                                                app.calendar_menu_colors = false;
                                                 context.notify();
                                             },
                                         ))),
@@ -360,7 +377,7 @@ impl Shell {
                     .cursor_pointer()
                     .debug_selector(|| "add-calendar-account".into())
                     .h(px(30.0))
-                    .mt(px(2.0))
+                    .mt(px(10.0))
                     .px(px(10.0))
                     .flex()
                     .items_center()

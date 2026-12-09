@@ -323,9 +323,10 @@ pub(crate) fn fit_height(current: Area, work: Area, edge: Edge, height: f32) -> 
     }
 }
 
-/// Width of the tray flyout (the canvas flyout is 340 wide).
-const FLYOUT_WIDTH: f32 = 340.0;
-/// The flyout opens this tall at most; `fit_flyout` then shrinks it to its content.
+/// Width of the tray flyout (a compact card).
+const FLYOUT_WIDTH: f32 = 300.0;
+/// The flyout is this tall at most (it scrolls inside beyond that). It opens at the height of its
+/// content (`app::flyout_height_for`); `fit_flyout` only corrects a later change of the data.
 pub const FLYOUT_HEIGHT: f32 = 620.0;
 /// Space between the flyout and the taskbar edge, in logical pixels.
 #[cfg(target_os = "windows")]
@@ -348,11 +349,64 @@ pub fn fit_flyout(height: Pixels, window: &mut Window, context: &mut App) {
         };
         let window_id = handle.hwnd.get();
         let client_height = (f32::from(height) * window.scale_factor()).round() as i32;
+        let window_handle = Window::window_handle(window);
         // Deferred: moving the window inside a frame would re-enter GPUI's resize handling.
-        context.defer(move |_| fit_window_height(window_id, client_height));
+        context.defer(move |context| {
+            fit_window_height(window_id, client_height);
+            // The swap chain is resized by WM_SIZE, but the new area holds nothing until a frame
+            // is drawn into it (it shows as a white block): ask for a full redraw at the new size.
+            let _ = window_handle.update(context, |_, window, _| window.refresh());
+            redraw_now(window_id);
+        });
     }
     #[cfg(not(all(target_os = "windows", not(test))))]
     let _ = context;
+}
+
+/// Invalidates the whole client area and sends the paint right away.
+#[cfg(all(target_os = "windows", not(test)))]
+fn redraw_now(window_id: isize) {
+    use windows::Win32::{
+        Foundation::HWND,
+        Graphics::Gdi::{RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow},
+    };
+    unsafe {
+        let _ = RedrawWindow(
+            Some(HWND(window_id as *mut _)),
+            None,
+            None,
+            RDW_INVALIDATE | RDW_UPDATENOW,
+        );
+    }
+}
+
+/// Rounded corners for the flyout (Windows 11; older versions ignore the preference).
+pub fn round_flyout_corners(window: &Window) {
+    #[cfg(all(target_os = "windows", not(test)))]
+    {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        use windows::Win32::{
+            Foundation::HWND,
+            Graphics::Dwm::{DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute},
+        };
+        let Ok(handle) = HasWindowHandle::window_handle(window) else {
+            return;
+        };
+        let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+            return;
+        };
+        let preference = DWMWCP_ROUND;
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                HWND(handle.hwnd.get() as *mut _),
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                &preference as *const _ as *const _,
+                std::mem::size_of_val(&preference) as u32,
+            );
+        }
+    }
+    #[cfg(not(all(target_os = "windows", not(test))))]
+    let _ = window;
 }
 
 #[cfg(all(target_os = "windows", not(test)))]
@@ -408,17 +462,18 @@ fn fit_window_height(window_id: isize, client_height: i32) {
 }
 
 /// Where the tray flyout goes. `near_cursor` puts it above the mouse, which is on the tray icon
-/// after a click; without it (the demo) it sits in the bottom-right corner of the work area.
-pub fn agenda_bounds(context: &App, near_cursor: bool) -> Bounds<Pixels> {
+/// after a click; without it (the demo) it sits in the bottom-right corner of the work area. The
+/// window is `height` tall (logical pixels), the height of the flyout's content.
+pub fn agenda_bounds(context: &App, near_cursor: bool, height: f32) -> Bounds<Pixels> {
     #[cfg(target_os = "windows")]
-    if near_cursor && let Some(bounds) = windows_agenda_bounds() {
+    if near_cursor && let Some(bounds) = windows_agenda_bounds(height) {
         return bounds;
     }
     let _ = near_cursor;
     let display = context.primary_display().expect("Desktop display");
     let bounds = display.visible_bounds();
     let width = px(FLYOUT_WIDTH).min(bounds.size.width);
-    let height = px(FLYOUT_HEIGHT).min(bounds.size.height);
+    let height = px(height).min(bounds.size.height);
     Bounds {
         origin: point(
             bounds.origin.x + bounds.size.width - width - px(12.0),
@@ -429,7 +484,7 @@ pub fn agenda_bounds(context: &App, near_cursor: bool) -> Bounds<Pixels> {
 }
 
 #[cfg(target_os = "windows")]
-fn windows_agenda_bounds() -> Option<Bounds<Pixels>> {
+fn windows_agenda_bounds(height: f32) -> Option<Bounds<Pixels>> {
     use windows::Win32::{
         Foundation::POINT,
         Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint},
@@ -473,7 +528,7 @@ fn windows_agenda_bounds() -> Option<Bounds<Pixels>> {
             edge,
             (cursor.x as f32, cursor.y as f32),
             FLYOUT_WIDTH * scale,
-            FLYOUT_HEIGHT * scale,
+            height * scale,
             FLYOUT_GAP * scale,
         );
         Some(Bounds::new(

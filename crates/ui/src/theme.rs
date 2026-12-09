@@ -28,14 +28,12 @@ pub const HEADER_HEIGHT: f32 = 50.0;
 /// Calendar sidebar, flush with the window edge (the board's SIDE).
 pub const SIDEBAR_CALENDAR_WIDTH: f32 = 240.0;
 /// The calendar events panel docked next to the sidebar.
-pub const UPCOMING_PANEL_WIDTH: f32 = 300.0;
+pub const UPCOMING_PANEL_WIDTH: f32 = SIDEBAR_CALENDAR_WIDTH;
 pub const SIDEBAR_MAIL_WIDTH: f32 = 220.0;
 /// One-line mail row.
 pub const MAIL_ROW_HEIGHT: f32 = 38.0;
 /// One hour in the week view.
 pub const HOUR_HEIGHT: f32 = 48.0;
-/// The large title row under the top bar.
-pub const TITLE_ROW_HEIGHT: f32 = 46.0;
 /// Corner of the today chip in the mini month.
 pub const RADIUS_CHIP: f32 = 7.0;
 /// Corner of an event block on the boards.
@@ -50,7 +48,7 @@ pub const SENDER_COLUMN_WIDTH: f32 = 168.0;
 pub const RADIUS_XS: f32 = 5.0;
 pub const RADIUS_SM: f32 = 6.0;
 pub const RADIUS_MD: f32 = 8.0;
-pub const RADIUS_LG: f32 = 9.0;
+pub const RADIUS_LG: f32 = 6.0;
 /// Segmented tabs, tooltips and mail avatars.
 pub const RADIUS_SEGMENT: f32 = 7.0;
 pub const RADIUS_XL: f32 = 12.0;
@@ -228,6 +226,15 @@ impl Palette {
     }
 }
 
+impl Palette {
+    /// The fill of a settings note: the settings card's own fill with 3 % of the foreground mixed
+    /// in (`mix(color, base, amount)` keeps `amount` of `color`, so the foreground is the first
+    /// argument).
+    pub fn note_fill(&self) -> u32 {
+        mix(self.foreground, self.sidebar, 0.03)
+    }
+}
+
 static PALETTE: RwLock<Option<Palette>> = RwLock::new(None);
 
 /// The active palette. Dark until [`apply`] says otherwise.
@@ -336,6 +343,16 @@ pub fn event_fill(color: u32) -> u32 {
     mix(tone(color), palette.background, 0.26)
 }
 
+/// Fill of the selected (or Ctrl+selected) event block: a stronger tint, with no outline.
+pub fn event_fill_selected(color: u32) -> u32 {
+    mix(tone(color), p().background, 0.44)
+}
+
+/// Fill of the draft block of a new event: a soft tint, quieter than a saved event.
+pub fn event_fill_draft(color: u32) -> u32 {
+    mix(tone(color), p().background, 0.16)
+}
+
 /// The 1 px ring of an event block: the colour at 45 % into the background.
 pub fn event_ring(color: u32) -> u32 {
     mix(tone(color), p().background, 0.45)
@@ -344,6 +361,22 @@ pub fn event_ring(color: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::{Palette, event_fill, event_ring, mix, oklch, tone};
+
+    #[test]
+    fn a_settings_note_stays_within_a_few_percent_of_the_card_fill_in_both_themes() {
+        for palette in [Palette::dark(), Palette::light()] {
+            let (note, card) = (palette.note_fill(), palette.sidebar);
+            for shift in [0, 8, 16] {
+                let difference =
+                    (((note >> shift) & 0xff) as i32 - ((card >> shift) & 0xff) as i32).abs();
+                assert!(
+                    difference <= 8,
+                    "dark {}: {note:06x} vs {card:06x}",
+                    palette.dark
+                );
+            }
+        }
+    }
 
     #[test]
     fn oklch_extremes_convert_to_white_and_black() {

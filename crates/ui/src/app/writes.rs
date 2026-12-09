@@ -30,7 +30,7 @@ pub(super) enum Action {
     Delete(CalendarEvent),
 }
 
-fn split_owned(event_key: &str) -> Result<(String, String, String), String> {
+pub(super) fn split_owned(event_key: &str) -> Result<(String, String, String), String> {
     split_event_key(event_key)
         .map(|(account_id, calendar_id, event_id)| {
             (
@@ -50,7 +50,7 @@ impl Shell {
             .as_ref()
             .and_then(|gesture| gesture.preview.as_ref());
         let draft = self
-            .editor
+            .sheet
             .as_ref()
             .filter(|editor| editor.create && editor.in_flight.is_none())
             .map(|editor| &editor.base);
@@ -109,14 +109,14 @@ impl Shell {
         action: Action,
         context: &mut Context<Self>,
     ) -> Result<String, String> {
-        self.submit_with_reminders(action, None, context)
+        self.submit_with_extras(action, None, context)
     }
 
-    /// [`Shell::submit`] with the reminders to send along (`None` leaves them as they are).
-    pub(super) fn submit_with_reminders(
+    /// [`Shell::submit`] with the extra fields to send along (`None` leaves them as they are).
+    pub(super) fn submit_with_extras(
         &mut self,
         action: Action,
-        reminders: Option<brief_model::EventReminders>,
+        extras: Option<brief_sync::EventExtras>,
         context: &mut Context<Self>,
     ) -> Result<String, String> {
         let (event, is_create) = match &action {
@@ -226,8 +226,8 @@ impl Shell {
             operation_id: operation_id.clone(),
             change,
         };
-        match reminders {
-            Some(reminders) => self.handle.write_with_reminders(request, Some(reminders)),
+        match extras {
+            Some(extras) => self.handle.write_event(request, extras),
             None => self.handle.write(request),
         }
         self.writes.push(InFlight {
@@ -243,6 +243,71 @@ impl Shell {
         Ok(operation_id)
     }
 
+    /// Queues the move of the sheet's event to the calendar picked in it. The event is shown in
+    /// the new calendar while it saves.
+    pub(super) fn submit_move(&mut self, context: &mut Context<Self>) -> Result<String, String> {
+        let Some(sheet) = &self.sheet else {
+            return Err("Nothing to move.".into());
+        };
+        let operation_id = uuid::Uuid::new_v4().to_string();
+        let request = self
+            .move_request(sheet, operation_id.clone())
+            .ok_or("Unknown calendar.")?;
+        if self.is_saving(&sheet.base.event_id) {
+            return Err("Wait for the previous change to this event to finish.".into());
+        }
+        let placement = CalendarEvent {
+            calendar_id: sheet.calendar_key.clone(),
+            ..sheet.base.clone()
+        };
+        let event_key = sheet.base.event_id.clone();
+        let expected_revision = sheet.base.revision;
+        self.handle.move_event(request);
+        self.writes.push(InFlight {
+            operation_id: operation_id.clone(),
+            event_key,
+            placement: Some(placement),
+            expected_revision,
+            unknown: false,
+        });
+        self.write_notice = None;
+        context.notify();
+
+        Ok(operation_id)
+    }
+
+    /// After the update of a sheet that also changed the calendar, the move follows with the
+    /// revision the update left. True when the sheet stays open for it.
+    fn start_pending_move(&mut self, context: &mut Context<Self>) -> bool {
+        let Some(sheet) = self.sheet.as_mut().filter(|sheet| sheet.extras.move_after) else {
+            return false;
+        };
+        sheet.extras.move_after = false;
+        if let Some(latest) = self
+            .snapshot
+            .events
+            .iter()
+            .find(|event| event.event_id == sheet.base.event_id)
+        {
+            sheet.base.revision = latest.revision;
+        }
+        let started = self.submit_move(context);
+        if let Some(sheet) = &mut self.sheet {
+            match started {
+                Ok(operation_id) => {
+                    sheet.in_flight = Some(operation_id);
+                    sheet.status = Some("Moving\u{2026}".into());
+                }
+                Err(reason) => {
+                    sheet.in_flight = None;
+                    sheet.status = Some(reason);
+                }
+            }
+        }
+
+        true
+    }
+
     pub(super) fn finish_write(&mut self, result: WriteResult, context: &mut Context<Self>) {
         let Some(index) = self
             .writes
@@ -255,8 +320,8 @@ impl Shell {
         match result.outcome {
             Ok(_) => {
                 self.writes.remove(index);
-                if self.editing(&operation_id) {
-                    self.close_editor();
+                if self.editing(&operation_id) && !self.start_pending_move(context) {
+                    self.close_sheet();
                 }
             }
             Err(WriteError::Unknown) => {
@@ -275,7 +340,7 @@ impl Shell {
                         .cloned()
                 {
                     reason = format!("{reason} Latest: {}.", self.describe(&latest));
-                    if let Some(editor) = self.editor.as_mut().filter(|editor| !editor.create) {
+                    if let Some(editor) = self.sheet.as_mut().filter(|editor| !editor.create) {
                         editor.base = latest.clone();
                     }
                     self.selected = Some(latest);
@@ -315,7 +380,7 @@ impl Shell {
         });
         for (operation_id, saved) in settled {
             if saved && self.editing(&operation_id) {
-                self.close_editor();
+                self.close_sheet();
             } else if !saved {
                 self.report(
                     &operation_id,
@@ -328,7 +393,7 @@ impl Shell {
     /// Shows why a write did not finish: in its open editor, otherwise as a notice.
     fn report(&mut self, operation_id: &str, reason: String) {
         if self.editing(operation_id) {
-            if let Some(editor) = &mut self.editor {
+            if let Some(editor) = &mut self.sheet {
                 editor.status = Some(reason);
                 if !self
                     .writes
@@ -344,7 +409,7 @@ impl Shell {
     }
 
     fn editing(&self, operation_id: &str) -> bool {
-        self.editor
+        self.sheet
             .as_ref()
             .is_some_and(|editor| editor.in_flight.as_deref() == Some(operation_id))
     }

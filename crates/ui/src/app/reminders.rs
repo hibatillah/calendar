@@ -44,6 +44,16 @@ pub(super) fn reminder_label(minutes: u32) -> String {
     format!("{amount} before")
 }
 
+/// The bright part and the muted part of a reminder: ("1 hour", "before"); "At start of event"
+/// has no tail.
+pub(super) fn reminder_parts(minutes: u32) -> (String, String) {
+    let label = reminder_label(minutes);
+    match label.strip_suffix(" before") {
+        Some(amount) => (amount.to_owned(), "before".to_owned()),
+        None => (label, String::new()),
+    }
+}
+
 /// A typed lead time: a number of minutes, or a number with `m`, `h`, `d` or `w` ("2h" is 120).
 /// Zero is allowed ("at start"); more than four weeks is not.
 pub(super) fn parse_lead(text: &str) -> Result<u32, String> {
@@ -150,12 +160,12 @@ impl Shell {
     }
 
     pub(super) fn add_form_reminder(&mut self, minutes: u32, context: &mut Context<Self>) {
-        let Some(editor) = &self.editor else {
+        let Some(editor) = &self.sheet else {
             return;
         };
         let shown = self.form_reminder_minutes(&editor.reminders, &editor.calendar_key);
         let list = with_lead(shown, minutes);
-        let editor = self.editor.as_mut().unwrap();
+        let editor = self.sheet.as_mut().unwrap();
         if list.len() > MAX_REMINDER_OVERRIDES {
             editor.reminders.error = Some(format!(
                 "An event can have at most {MAX_REMINDER_OVERRIDES} reminders."
@@ -170,12 +180,12 @@ impl Shell {
     }
 
     pub(super) fn remove_form_reminder(&mut self, minutes: u32, context: &mut Context<Self>) {
-        let Some(editor) = &self.editor else {
+        let Some(editor) = &self.sheet else {
             return;
         };
         let mut list = self.form_reminder_minutes(&editor.reminders, &editor.calendar_key);
         list.retain(|existing| *existing != minutes);
-        let editor = self.editor.as_mut().unwrap();
+        let editor = self.sheet.as_mut().unwrap();
         editor.reminders.own = Some(list);
         editor.reminders.error = None;
         context.notify();
@@ -197,7 +207,7 @@ impl Shell {
             )
             .detach();
         input.focus_handle(context).focus(window, context);
-        if let Some(editor) = &mut self.editor {
+        if let Some(editor) = &mut self.sheet {
             editor.reminders.custom = Some(input);
         }
         context.notify();
@@ -207,7 +217,7 @@ impl Shell {
         match parse_lead(text) {
             Ok(minutes) => self.add_form_reminder(minutes, context),
             Err(reason) => {
-                if let Some(editor) = &mut self.editor {
+                if let Some(editor) = &mut self.sheet {
                     editor.reminders.error = Some(reason);
                 }
                 context.notify();
@@ -218,12 +228,12 @@ impl Shell {
     /// The reminder rows of the form: one per popup, "Add reminder" and its menu.
     pub(super) fn reminders_editor(&self, context: &mut Context<Self>) -> Stateful<Div> {
         let palette = p();
-        let editor = self.editor.as_ref().unwrap();
+        let editor = self.sheet.as_ref().unwrap();
         let form = &editor.reminders;
         let shown = self.form_reminder_minutes(form, &editor.calendar_key);
         let follows = form.own.is_none();
         let can_add = shown.len() < MAX_REMINDER_OVERRIDES;
-        let row_height = 30.0;
+        let row_height = 28.0;
 
         div()
             .id("editor-reminders")
@@ -232,37 +242,50 @@ impl Shell {
             .flex_col()
             .children(shown.iter().map(|minutes| {
                 let minutes = *minutes;
+                let (amount, tail) = reminder_parts(minutes);
+                let group = SharedString::from(format!("reminder-row-{minutes}"));
 
                 div()
                     .id(SharedString::from(format!("reminder-{minutes}")))
                     .debug_selector(move || format!("reminder-{minutes}"))
-                    .h(px(row_height))
-                    .pl(px(12.0))
-                    .pr(px(10.0))
+                    .group(group.clone())
+                    .mx(px(8.0))
+                    .my(px(2.0))
+                    .h(px(28.0))
+                    .pl(px(34.0))
+                    .pr(px(6.0))
                     .flex()
                     .items_center()
                     .gap(px(6.0))
+                    .rounded(px(RADIUS_MD))
+                    .border_1()
+                    .border_color(transparent_black())
+                    .hover(|style| style.border_color(rgb(palette.border)))
                     .child(
-                        div()
-                            .w(px(16.0))
-                            .flex_shrink_0()
-                            .flex()
-                            .justify_center()
-                            .child(icon("icons/bell.svg", 14.0, palette.muted)),
+                        div().flex_1().child(
+                            div()
+                                .flex()
+                                .gap(px(4.0))
+                                .child(div().text_color(rgb(palette.foreground)).child(amount))
+                                .when(!tail.is_empty(), |element| {
+                                    element.child(div().text_color(rgb(palette.muted)).child(tail))
+                                }),
+                        ),
                     )
-                    .child(div().flex_1().child(reminder_label(minutes)))
                     .child(
                         tip(
                             div()
                                 .id(SharedString::from(format!("reminder-remove-{minutes}")))
-                                .size(px(22.0))
+                                .size(px(20.0))
                                 .flex()
                                 .items_center()
                                 .justify_center()
                                 .rounded(px(RADIUS_MD))
                                 .cursor_pointer()
+                                .invisible()
+                                .group_hover(group, |style| style.visible())
                                 .hover(|style| style.bg(rgb(palette.hover)))
-                                .child(icon("icons/x.svg", 14.0, palette.muted)),
+                                .child(icon("icons/x.svg", 12.0, palette.muted)),
                             "Remove reminder",
                         )
                         .on_click(context.listener(
@@ -274,13 +297,10 @@ impl Shell {
                 element.child(
                     div()
                         .h(px(row_height))
-                        .pl(px(12.0))
-                        .pr(px(10.0))
+                        .pl(px(42.0))
                         .flex()
                         .items_center()
-                        .gap(px(6.0))
                         .text_color(rgb(palette.muted))
-                        .child(icon("icons/bell.svg", 14.0, palette.muted))
                         .child("No reminders"),
                 )
             })
@@ -290,7 +310,7 @@ impl Shell {
                         .id("reminders-follow-defaults")
                         .debug_selector(|| "reminders-follow-defaults".into())
                         .pr(px(10.0))
-                        .pl(px(34.0))
+                        .pl(px(42.0))
                         .text_size(px(11.0))
                         .text_color(rgb(palette.muted))
                         .child("Follows the calendar's defaults"),
@@ -301,20 +321,24 @@ impl Shell {
                     div()
                         .id("reminder-add")
                         .debug_selector(|| "reminder-add".into())
-                        .h(px(row_height))
-                        .pl(px(12.0))
-                        .pr(px(10.0))
+                        .mx(px(8.0))
+                        .my(px(2.0))
+                        .h(px(28.0))
+                        .pl(px(34.0))
+                        .pr(px(6.0))
                         .flex()
                         .items_center()
                         .gap(px(6.0))
                         .rounded(px(RADIUS_MD))
+                        .border_1()
+                        .border_color(transparent_black())
                         .cursor_pointer()
                         .text_color(rgb(palette.muted))
-                        .hover(|style| style.bg(rgb(palette.hover)))
-                        .child(icon("icons/plus.svg", 14.0, palette.muted))
+                        .hover(|style| style.border_color(rgb(palette.border)))
+                        .child(icon("icons/plus.svg", 12.0, palette.muted))
                         .child("Add reminder")
                         .on_click(context.listener(|app, _, _, context| {
-                            if let Some(editor) = &mut app.editor {
+                            if let Some(editor) = &mut app.sheet {
                                 editor.reminders.menu_open = !editor.reminders.menu_open;
                                 editor.reminders.custom = None;
                                 editor.reminders.error = None;
@@ -397,26 +421,6 @@ impl Shell {
                         .child(reason),
                 )
             })
-    }
-
-    /// The popover's reminders line: the event's popups, or the calendar defaults it follows.
-    pub(super) fn event_reminder_summary(&self, event: &CalendarEvent) -> (String, bool) {
-        let own = matches!(
-            self.snapshot.event_reminders(&event.event_id),
-            EventReminders::Custom(_)
-        );
-        let minutes = self.snapshot.event_popup_minutes(&event.event_id);
-        let text = if minutes.is_empty() {
-            "No reminders".to_owned()
-        } else {
-            minutes
-                .iter()
-                .map(|minutes| reminder_label(*minutes))
-                .collect::<Vec<_>>()
-                .join(", ")
-        };
-
-        (text, !own)
     }
 }
 

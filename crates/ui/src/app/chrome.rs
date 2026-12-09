@@ -17,8 +17,9 @@ const COMPACT_WIDTH: f32 = 1100.0;
 /// Gap between the window controls and the window edge.
 const CONTROLS_EDGE: f32 = 10.0;
 
-/// The header's title block: 16 px semibold title and a small meta on one baseline.
-pub(super) fn title_block(title: String, meta: Option<String>) -> Div {
+/// The header's title block: the title and a small meta on one baseline. It is not interactive, so
+/// it drags the window with the rest of the bar, and the title truncates before the buttons.
+pub(super) fn title_block(title: String, meta: Option<String>, large: bool) -> Div {
     div()
         .flex_1()
         .min_w_0()
@@ -29,8 +30,12 @@ pub(super) fn title_block(title: String, meta: Option<String>) -> Div {
             div()
                 .min_w_0()
                 .truncate()
-                .text_size(px(16.0))
-                .font_weight(FontWeight::MEDIUM)
+                .text_size(px(if large { 20.0 } else { 16.0 }))
+                .font_weight(if large {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::MEDIUM
+                })
                 .debug_selector(|| "header-title".into())
                 .child(title),
         )
@@ -39,39 +44,7 @@ pub(super) fn title_block(title: String, meta: Option<String>) -> Div {
                 div()
                     .flex_shrink_0()
                     .whitespace_nowrap()
-                    .text_size(px(11.5))
-                    .text_color(rgb(p().muted))
-                    .child(meta),
-            )
-        })
-}
-
-/// The large title row under the Calendar's top bar: 22 px semibold title, 12 px muted meta.
-pub(super) fn title_row(title: String, meta: Option<String>) -> Div {
-    div()
-        .h(px(crate::theme::TITLE_ROW_HEIGHT))
-        .flex_shrink_0()
-        .flex()
-        .items_baseline()
-        .gap(px(10.0))
-        .px(px(20.0))
-        .pt(px(8.0))
-        .child(
-            div()
-                .min_w_0()
-                .truncate()
-                .text_size(px(22.0))
-                .line_height(px(30.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .debug_selector(|| "header-title".into())
-                .child(title),
-        )
-        .when_some(meta, |element, meta| {
-            element.child(
-                div()
-                    .flex_shrink_0()
-                    .whitespace_nowrap()
-                    .text_size(px(12.0))
+                    .text_size(px(if large { 12.0 } else { 11.5 }))
                     .text_color(rgb(p().muted))
                     .child(meta),
             )
@@ -132,11 +105,9 @@ impl Shell {
             controls,
             primary,
         } = header;
-        let has_leading = leading.is_some();
         let calendar = self.module == Module::Calendar;
 
-        // Calendar: the bar holds only controls (right-aligned, as on the boards) and the title
-        // is the large row under it. Other apps keep the title in the bar.
+        // The title sits at the start of the bar and the buttons at its end, in every app.
         let bar =
             movable(div())
                 .h(px(HEADER_HEIGHT))
@@ -144,7 +115,11 @@ impl Shell {
                 .flex()
                 .items_center()
                 .gap(px(if calendar { 8.0 } else { 6.0 }))
-                .pl(px(if has_leading || calendar { 10.0 } else { 16.0 }))
+                .pl(px(if calendar && self.sidebar_hidden {
+                    10.0
+                } else {
+                    16.0
+                }))
                 .when(calendar && self.sidebar_hidden, |element| {
                     element.child(
                         crate::widgets::nav_button("show-sidebar", "icons/panel-left.svg", 15.0)
@@ -154,23 +129,15 @@ impl Shell {
                             })),
                     )
                 })
-                .when(calendar, |element| element.child(div().flex_1()))
+                .child(title_block(title, meta, calendar))
                 .children(leading)
-                .when(!calendar, |element| {
-                    element.child(title_block(title.clone(), meta.clone()))
-                })
                 .children(controls)
                 .when_some(primary, |element, action| {
                     element.child(self.primary_action(action, compact, context))
                 })
                 .child(self.window_controls());
 
-        div()
-            .flex_shrink_0()
-            .flex()
-            .flex_col()
-            .child(bar)
-            .when(calendar, |element| element.child(title_row(title, meta)))
+        div().flex_shrink_0().flex().flex_col().child(bar)
     }
 
     /// The primary button of the header: icon, label and shortcut, or the icon alone with a tooltip
@@ -316,7 +283,7 @@ impl Shell {
         // of the shortcuts there.
         self.consent.is_some()
             || self.dialog_open()
-            || (!self.settings_open && (self.mail.composing() || self.editor.is_some()))
+            || (!self.settings_open && (self.mail.composing() || self.sheet.is_some()))
     }
 
     /// Leaves the Settings page and returns the keyboard to the window, so shortcuts work after

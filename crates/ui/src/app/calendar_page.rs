@@ -5,8 +5,8 @@ use super::modules::AppHeader;
 use super::*;
 use crate::theme::{CONTROL_HEIGHT, RADIUS_LG, RADIUS_XS};
 use crate::widgets::{
-    Tone, banner_with, icon, nav_button, raised_ring_shadow, secondary_button,
-    secondary_button_with, small_primary_button, tip,
+    Tone, banner_with, icon, nav_button, secondary_button, secondary_button_with,
+    small_primary_button, tip,
 };
 
 /// Most all-day rows the header grows to; more events on a day end in "+N more".
@@ -61,32 +61,7 @@ fn all_day_height(busiest: usize) -> f32 {
 }
 
 /// The header title: the full date in the day view, otherwise month and year.
-/// "Scrolled 3 days" or "Scrolled 2 weeks" once today has left the displayed dates; `None` while
-/// today is on screen. `first` is the first displayed date and `days` how many are shown (the
-/// month view passes its 42 cells). The distance is counted from the nearest edge; the month view
-/// rounds it up to whole weeks.
-fn scrolled_label(view: GridView, today: NaiveDate, first: NaiveDate, days: i64) -> Option<String> {
-    let last = first + Duration::days(days - 1);
-    if (first..=last).contains(&today) {
-        return None;
-    }
-    let distance = if today < first {
-        (first - today).num_days()
-    } else {
-        (today - last).num_days()
-    };
-    let (count, unit) = if view == GridView::Month {
-        ((distance + 6) / 7, "week")
-    } else {
-        (distance, "day")
-    };
-
-    Some(format!(
-        "Scrolled {count} {unit}{} · press T to return to today",
-        if count == 1 { "" } else { "s" }
-    ))
-}
-
+/// The header title: the full date in the day view, otherwise month and year.
 fn title_for(view: GridView, date: NaiveDate) -> String {
     match view {
         GridView::Day => date.format("%A, %-d %B").to_string(),
@@ -127,53 +102,7 @@ impl Shell {
             .collect()
     }
 
-    /// The signed-in account's initial in a circle at the top bar's start; it opens the accounts
-    /// page of Settings.
-    fn account_avatar(&self, context: &mut Context<Self>) -> Option<Stateful<Div>> {
-        let palette = p();
-        let account = self.snapshot.accounts.first()?;
-        let letter = account
-            .name
-            .chars()
-            .chain(account.email.chars())
-            .find(|letter| letter.is_alphanumeric())
-            .map_or('?', |letter| letter.to_ascii_uppercase());
-        let background = crate::theme::mix(
-            crate::theme::tone(account.color()),
-            palette.background,
-            0.45,
-        );
-
-        Some(
-            tip(
-                div().id("account-avatar"),
-                format!("Signed in as {}", account.email),
-            )
-            .occlude()
-            .on_mouse_down(MouseButton::Left, |_, _, context| {
-                context.stop_propagation()
-            })
-            .cursor_pointer()
-            .size(px(26.0))
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded_full()
-            .bg(rgb(background))
-            .text_size(px(10.5))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(rgb(palette.foreground))
-            .child(letter.to_string())
-            .on_click(
-                context.listener(|app, _, window, context| {
-                    app.open_settings("accounts", window, context)
-                }),
-            ),
-        )
-    }
-
-    /// Avatar and view dropdown, the title with its week number, then Today and the arrows.
+    /// The title with its week number, the view dropdown, Today and the arrows.
     pub(super) fn calendar_header(&self, context: &mut Context<Self>) -> AppHeader {
         let palette = p();
         let view_label = match self.view {
@@ -193,6 +122,7 @@ impl Shell {
             ),
             "Change view (D, W, M)",
         )
+        .debug_selector(|| "view-button".into())
         .on_click(context.listener(|app, _, _, context| {
             let open = !app.view_menu_open;
             app.close_calendar_layers();
@@ -204,34 +134,42 @@ impl Shell {
             .flex()
             .items_center()
             .gap(px(8.0))
-            .children(self.account_avatar(context))
             .child(view_button)
             .into_any_element();
-        let today = tip(secondary_button("today", "Today"), "Go to today (T)").on_click(
-            context.listener(|app, _, _, context| {
+        let today = tip(secondary_button("today", "Today"), "Go to today (T)")
+            .debug_selector(|| "today".into())
+            .on_click(context.listener(|app, _, _, context| {
                 app.go_today();
                 app.horizontal_fraction = 0.0;
                 context.notify();
-            }),
-        );
+            }));
         let arrows = div()
+            .debug_selector(|| "nav-group".into())
             .flex()
             .flex_shrink_0()
+            .items_center()
+            .h(px(CONTROL_HEIGHT))
             .rounded(px(RADIUS_LG))
+            .border_1()
+            .border_color(rgb(palette.border))
             .bg(rgb(palette.surface))
-            .shadow(raised_ring_shadow())
+            .overflow_hidden()
             .child(
                 nav_button("previous", "icons/chevron-left.svg", 14.0)
+                    .size(px(CONTROL_HEIGHT - 2.0))
+                    .rounded_none()
                     .on_click(context.listener(|app, _, _, context| app.navigate(false, context))),
             )
             .child(
                 div()
                     .w(px(1.0))
-                    .h(px(CONTROL_HEIGHT))
+                    .h(px(CONTROL_HEIGHT - 2.0))
                     .bg(rgb(palette.border)),
             )
             .child(
                 nav_button("next", "icons/chevron-right.svg", 14.0)
+                    .size(px(CONTROL_HEIGHT - 2.0))
+                    .rounded_none()
                     .on_click(context.listener(|app, _, _, context| app.navigate(true, context))),
             );
 
@@ -297,65 +235,6 @@ impl Shell {
             format!("Reconnect Google for {names}."),
             "Showing the last saved events.".to_owned(),
         ))
-    }
-
-    /// Whether the displayed days of a day or week view hold no visible event, once the range is
-    /// downloaded and the accounts answered.
-    pub(super) fn displayed_days_are_empty(&self) -> bool {
-        if self.view == GridView::Month
-            || self.snapshot.accounts.is_empty()
-            || self.snapshot.covered.is_none()
-            || self.syncing
-        {
-            return false;
-        }
-        let (first, after_last) = self.displayed_dates();
-
-        !self.events().iter().any(|event| {
-            let start = event.start.with_timezone(&self.timezone).date_naive();
-            let end = event.end.with_timezone(&self.timezone).date_naive();
-
-            self.calendar_visible(event) && start < after_last && end >= first
-        })
-    }
-
-    /// Centred hint over an empty week: what to do next, with a New event button.
-    fn empty_week_hint(&self, context: &mut Context<Self>) -> Stateful<Div> {
-        let palette = p();
-        let noun = if self.view == GridView::Day {
-            "day"
-        } else {
-            "week"
-        };
-
-        div()
-            .id("empty-week")
-            .debug_selector(|| "empty-week".into())
-            .absolute()
-            .top(px(COLUMN_HEADER_HEIGHT + 120.0))
-            .left(px(self.gutter_width()))
-            .right_0()
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap(px(4.0))
-            .child(
-                div()
-                    .text_size(px(14.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(format!("Nothing scheduled this {noun}")),
-            )
-            .child(
-                div()
-                    .text_size(px(12.5))
-                    .text_color(rgb(palette.muted))
-                    .child("Drag on the grid or press N to add an event."),
-            )
-            .child(div().mt(px(8.0)).child(
-                crate::widgets::primary_button("empty-new-event", "New event").on_click(
-                    context.listener(|app, _, window, context| app.new_event(window, context)),
-                ),
-            ))
     }
 
     /// "HH:MM" of the last successful sync in the window's zone, or `None` before any.
@@ -661,27 +540,13 @@ impl Shell {
                         element.child(self.day_count_popover(top, context))
                     })
             })
-            .when(self.displayed_days_are_empty(), |element| {
-                element.child(self.empty_week_hint(context))
-            })
-            .child(self.bottom_stack(&notices, today, days, context))
+            .child(self.bottom_stack(&notices, context))
     }
 
-    /// The pill, the selection bar and the notices share one column at the bottom of the grid, so
-    /// they stack instead of overlapping at narrow widths.
-    fn bottom_stack(
-        &self,
-        notices: &[String],
-        today: NaiveDate,
-        days: i64,
-        context: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    /// The selection bar and the notices share one column at the bottom of the grid, so they
+    /// stack instead of overlapping at narrow widths.
+    fn bottom_stack(&self, notices: &[String], context: &mut Context<Self>) -> Stateful<Div> {
         let palette = p();
-        let label = if self.view == GridView::Month {
-            scrolled_label(self.view, today, self.month_grid_start(), 42)
-        } else {
-            scrolled_label(self.view, today, self.first_displayed_date(), days)
-        };
 
         div()
             .id("bottom-stack")
@@ -715,32 +580,6 @@ impl Shell {
             })
             .when(self.selection_count() > 0, |element| {
                 element.child(self.selection_bar(context))
-            })
-            .when_some(label, |element, label| {
-                element.child(
-                    div()
-                        .id("jump-to-today")
-                        .debug_selector(|| "jump-to-today".into())
-                        .h(px(26.0))
-                        .px(px(10.0))
-                        .flex()
-                        .items_center()
-                        .cursor_pointer()
-                        .rounded(px(RADIUS_LG))
-                        .bg(rgb(palette.popover))
-                        .border_1()
-                        .border_color(rgb(palette.border))
-                        .shadow(crate::widgets::overlay_shadow())
-                        .text_size(px(12.0))
-                        .text_color(rgb(palette.muted))
-                        .hover(|style| style.bg(rgb(palette.hover)))
-                        .child(label)
-                        .on_click(context.listener(|app, _, _, context| {
-                            app.go_today();
-                            app.horizontal_fraction = 0.0;
-                            context.notify();
-                        })),
-                )
             })
     }
 
@@ -813,10 +652,7 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        ALL_DAY_ROWS, GridView, all_day_height, all_day_shown, scrolled_label, title_for,
-        week_label,
-    };
+    use super::{ALL_DAY_ROWS, GridView, all_day_height, all_day_shown, title_for, week_label};
     use chrono::NaiveDate;
     use core::prelude::v1::test;
 
@@ -828,44 +664,6 @@ mod tests {
         assert_eq!(all_day_height(3), all_day_height(9));
         // A second event is no longer clipped: two rows fit.
         assert!(all_day_height(2) >= 2.0 * 22.0);
-    }
-
-    #[test]
-    fn the_scroll_hint_appears_only_once_today_has_left_the_displayed_dates() {
-        let day = |d| NaiveDate::from_ymd_opt(2026, 12, d).unwrap();
-        // Today (the 9th) is inside the seven shown days: nothing to say.
-        assert_eq!(scrolled_label(GridView::Week, day(9), day(7), 7), None);
-        assert_eq!(
-            scrolled_label(GridView::Week, day(9), day(12), 7).as_deref(),
-            Some("Scrolled 3 days · press T to return to today")
-        );
-        assert_eq!(
-            scrolled_label(GridView::Day, day(9), day(8), 1).as_deref(),
-            Some("Scrolled 1 day · press T to return to today")
-        );
-        assert_eq!(
-            scrolled_label(GridView::Month, day(9), day(23), 7).as_deref(),
-            Some("Scrolled 2 weeks · press T to return to today")
-        );
-    }
-
-    #[test]
-    fn the_month_hint_counts_from_the_six_rows_not_from_the_focus_month() {
-        let day = |m, d| NaiveDate::from_ymd_opt(2026, m, d).unwrap();
-        // Today is the 7th of December; the grid starts 30 November and has 42 cells.
-        assert_eq!(
-            scrolled_label(GridView::Month, day(12, 7), day(11, 30), 42),
-            None
-        );
-        assert_eq!(
-            scrolled_label(GridView::Month, day(12, 7), day(12, 21), 42).as_deref(),
-            Some("Scrolled 2 weeks · press T to return to today")
-        );
-        // Today after the last cell: counted from that edge, rounded up to a week.
-        assert_eq!(
-            scrolled_label(GridView::Month, day(12, 7), day(10, 26), 42).as_deref(),
-            Some("Scrolled 1 week · press T to return to today")
-        );
     }
 
     #[test]

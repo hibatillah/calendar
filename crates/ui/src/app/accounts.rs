@@ -1,14 +1,12 @@
 //! Settings pages for Google: one page per account (calendars, access, disconnect), the empty
 //! Accounts page, Google access (the bring-your-own OAuth client) and its setup guide.
 
-use super::settings::SENDING_ENABLED;
 use super::*;
 use crate::service::AccountView;
-use crate::service::MailAccountState;
 use crate::widgets::{
-    PillTone, Tone, banner, banner_with, card, checkbox, danger_button, disabled_because,
-    field_shell, icon, muted_text, pill, primary_button, setting_card, setting_group, setting_row,
-    small_outline_button, small_primary_button,
+    PillTone, Tone, banner, banner_with, card, danger_button, disabled_because, field_shell, icon,
+    muted_text, pill, primary_button, setting_card, setting_group, setting_row,
+    small_outline_button, small_primary_button, switch,
 };
 use brief_platform::{
     settings::is_client_id,
@@ -28,20 +26,6 @@ fn calendar_line(account: &AccountView) -> String {
         state(permissions.read_events),
         state(permissions.write_events)
     )
-}
-
-fn mail_line(account: &AccountView) -> &'static str {
-    if account.mail_active() {
-        if SENDING_ENABLED {
-            "Gmail: read and send mail"
-        } else {
-            "Gmail: read mail, sending is turned off in this build"
-        }
-    } else if account.gmail_modify {
-        "Gmail: allowed, turned off for this account"
-    } else {
-        "Gmail: not allowed yet. Add Gmail access to read mail here."
-    }
 }
 
 /// The head card of an account or Google page: a round tile in `color`, the title, a muted line and
@@ -187,7 +171,7 @@ impl Shell {
                 None,
                 [setting_row(
                     "Google account",
-                    "Your browser opens Google's consent page. Each account has its own Calendar and Mail access, read from a local cache that Google keeps up to date.",
+                    "Your browser opens Google's consent page. Each account has its own Calendar access, read from a local cache that Google keeps up to date.",
                     match sign_in_blocked(waiting, configured) {
                         None => add,
                         Some(reason) => disabled_because(add, reason),
@@ -217,26 +201,9 @@ impl Shell {
         let waiting = self.sign_in == SignInState::Waiting;
         let configured = self.snapshot.configured || self.demo;
         let reconnect = account.needs_reconnect();
-        let mail_ended = self
-            .snapshot
-            .mail
-            .status(&account.account_id)
-            .is_some_and(|status| status.state == MailAccountState::NeedsReconnect);
-        // Gmail has its own consent step: add it, or renew it once Google ended it.
-        let mail_action = if mail_ended {
-            Some("Reconnect Gmail")
-        } else if !account.gmail_modify && !reconnect {
-            Some("Add Gmail access")
-        } else {
-            None
-        };
         let disconnect_id = account.account_id.clone();
         let calendar_count = account.calendars.len();
-        let access = if account.mail_active() {
-            "Google account · Calendar and Mail"
-        } else {
-            "Google account · Calendar"
-        };
+        let access = "Google account · Calendar";
         let detail = if account.name.is_empty() {
             access.to_owned()
         } else {
@@ -262,7 +229,7 @@ impl Shell {
                             context.stop_propagation()
                         })
                         .cursor_pointer()
-                        .child(checkbox(calendar.color, visible))
+                        .child(switch(visible))
                         .on_click(context.listener(move |app, _, _, context| {
                             app.toggle_calendar_visibility(&calendar_key);
                             tracing::info!(action = "calendar_visibility_changed");
@@ -357,58 +324,6 @@ impl Shell {
                             },
                             if reconnect { "Needs reconnect" } else { "Connected" },
                         ),
-                    ),
-                    setting_row(
-                        "Mail",
-                        mail_line(account),
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(pill(
-                                if mail_ended {
-                                    PillTone::Bad
-                                } else if account.mail_active() {
-                                    PillTone::Ok
-                                } else {
-                                    PillTone::Neutral
-                                },
-                                if mail_ended {
-                                    "Needs reconnect"
-                                } else if account.mail_active() {
-                                    "On"
-                                } else {
-                                    "Off"
-                                },
-                            ))
-                            .when(mail_action.is_some(), |element| {
-                                let label = mail_action.unwrap_or_default();
-                                let button = small_primary_button(
-                                    SharedString::from(format!("mail-access-{account_id}")),
-                                    label,
-                                );
-                                let mail_account_id = account_id.to_owned();
-                                element.child(match sign_in_blocked(waiting, configured) {
-                                    None => button.on_click(context.listener(
-                                        move |app, _, window, context| {
-                                            app.open_mail_consent(mail_account_id.clone(), window, context);
-                                        },
-                                    )),
-                                    Some(reason) => disabled_because(button, reason),
-                                })
-                            })
-                            .when(
-                                account.gmail_modify && !account.mail_enabled && !reconnect,
-                                |element| {
-                                    element.child(disabled_because(
-                                        small_outline_button(
-                                            SharedString::from(format!("mail-on-{account_id}")),
-                                            "Turn on",
-                                        ),
-                                        "Brief has no setting to turn Mail back on yet",
-                                    ))
-                                },
-                            ),
                     ),
                     setting_row(
                         "Sign in again",
@@ -743,7 +658,9 @@ impl Shell {
                     setting_row("Gmail", "Read and organize Gmail", mail_control),
                 ],
             ))
-            .child(muted_text(
+            .child(crate::widgets::settings_alert(
+                "client-change-alert",
+                "Changing the client ID",
                 "Changing to a different client ID signs every account out, because refresh tokens belong to one client. Saved calendar data stays; accounts show Reconnect.",
             ))
     }

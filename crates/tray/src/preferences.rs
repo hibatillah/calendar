@@ -4,6 +4,15 @@
 use serde::Deserialize;
 use std::path::Path;
 
+/// The app's theme choice, as the UI writes it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+pub enum ThemePreference {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct TrayPreferences {
@@ -13,6 +22,8 @@ pub struct TrayPreferences {
     pub mail_toasts: bool,
     /// Whether the Windows Run entry should exist.
     pub start_with_windows: bool,
+    /// Theme of the right-click menu.
+    pub theme: ThemePreference,
 }
 
 impl Default for TrayPreferences {
@@ -22,6 +33,7 @@ impl Default for TrayPreferences {
             reminders: true,
             mail_toasts: true,
             start_with_windows: false,
+            theme: ThemePreference::System,
         }
     }
 }
@@ -73,6 +85,7 @@ mod tests {
                 reminders: false,
                 mail_toasts: true,
                 start_with_windows: true,
+                theme: ThemePreference::Dark,
             })
         );
 

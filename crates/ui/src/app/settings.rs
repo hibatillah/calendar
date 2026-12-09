@@ -7,7 +7,7 @@ use super::*;
 use crate::theme::{CONTROL_HEIGHT, RADIUS_MD, SEARCH_HEIGHT};
 use crate::widgets::{
     PillTone, Tone, banner, disabled_because, ghost_button, icon, kbd, micro_label, muted_text,
-    pill, segment, segmented, setting_group, setting_row, switch, tip,
+    pill, segment, segmented, setting_group, setting_row, settings_alert, switch, tip,
 };
 use brief_platform::{
     settings::Settings,
@@ -53,6 +53,12 @@ const ENTRIES: [Entry; 11] = [
         "icons/monitor.svg",
         "start with windows autostart keep running close background sync flyout",
     ),
+    Entry::Page(
+        "privacy",
+        "Privacy and storage",
+        "icons/shield-check.svg",
+        "remote images network encryption data folder logs cache",
+    ),
     Entry::Heading("Calendar"),
     Entry::Page(
         "calendar-view",
@@ -73,14 +79,17 @@ const ENTRIES: [Entry; 11] = [
         "icons/mail.svg",
         "reading layout density compact comfortable mark read shortcuts",
     ),
-    Entry::Page(
-        "privacy",
-        "Privacy and storage",
-        "icons/shield-check.svg",
-        "remote images network encryption data folder logs cache",
-    ),
     Entry::Heading("Accounts"),
 ];
+
+/// Every Settings page as `(id, title)`, for the command bar. The Mail pages stay out while Mail
+/// is frozen, except Privacy.
+pub(super) fn settings_pages() -> impl Iterator<Item = (&'static str, &'static str)> {
+    ENTRIES.iter().filter_map(|entry| match entry {
+        Entry::Page(id, title, ..) if *id != "mail" => Some((*id, *title)),
+        _ => None,
+    })
+}
 
 /// Prefix of the section id of one account's page: `account:<account_id>`.
 pub(super) const ACCOUNT_PAGE: &str = "account:";
@@ -113,37 +122,21 @@ pub(super) fn section_after_removal<'a>(
     )
 }
 
-/// The header's title and one-line description of a section; `email` names an account page.
-pub(super) fn section_heading(section: &str, email: Option<&str>) -> (String, &'static str) {
-    let (title, meta) = match section {
-        "notifications" => (
-            "Notifications",
-            "Windows notifications for Calendar and Mail",
-        ),
-        "tray" => ("Tray and startup", "How Brief runs in the background"),
-        "calendar-view" => ("Calendar view", "Week, day and month layout"),
-        "working-hours" => (
-            "Working hours",
-            "Marked in the time gutter of day and week views",
-        ),
-        "mail" => ("Reading and writing", "Mail layout and composing"),
-        "privacy" => (
-            "Privacy and storage",
-            "What Mail loads and keeps on this PC",
-        ),
-        "accounts" => ("Google accounts", "No account is connected yet"),
-        "google" => ("Google access", "Your OAuth client and what Brief may use"),
-        "google-guide" => ("Set up your Google client", "About 5 minutes, done once"),
-        other if other.starts_with(ACCOUNT_PAGE) => {
-            return (
-                email.unwrap_or("Google account").to_owned(),
-                "Google account",
-            );
-        }
-        _ => ("General", "Appearance, time and apps"),
-    };
-
-    (title.to_owned(), meta)
+/// The header's title of a section; `email` names an account page.
+pub(super) fn section_heading(section: &str, email: Option<&str>) -> String {
+    match section {
+        "notifications" => "Notifications".to_owned(),
+        "tray" => "Tray and startup".to_owned(),
+        "calendar-view" => "Calendar view".to_owned(),
+        "working-hours" => "Working hours".to_owned(),
+        "mail" => "Reading and writing".to_owned(),
+        "privacy" => "Privacy and storage".to_owned(),
+        "accounts" => "Google accounts".to_owned(),
+        "google" => "Google access".to_owned(),
+        "google-guide" => "Set up your Google client".to_owned(),
+        other if other.starts_with(ACCOUNT_PAGE) => email.unwrap_or("Google account").to_owned(),
+        _ => "General".to_owned(),
+    }
 }
 
 /// Inputs of the Google access page.
@@ -436,10 +429,12 @@ impl Shell {
                     ),
                     setting_row(
                         "Keyboard shortcuts",
-                        "Mail shortcuts are listed under Reading and writing",
+                        "Every shortcut in one list",
                         ghost_button("shortcut-list-link", "Show all").on_click(context.listener(
-                            |app, _, window, context| {
-                                app.select_settings_section("mail", window, context)
+                            |app, _, _, context| {
+                                app.close_settings();
+                                app.shortcuts_open = true;
+                                context.notify();
                             },
                         )),
                     ),
@@ -453,34 +448,23 @@ impl Shell {
         context: &mut Context<Self>,
     ) -> Stateful<Div> {
         content
+            .child(settings_alert(
+                "notifications-alert",
+                "Reminders",
+                "A toast shows at each popup reminder of a timed event: the event's own reminders, else its calendar's defaults, else 10 minutes before. A calendar's reminders are switched in its \"···\" menu in the sidebar. Toasts come from the tray process, so they also work while the window is closed.",
+            ))
             .child(setting_group(
                 "Events",
-                Some("Shown as Windows notifications, also while the app is closed to the tray.".into()),
+                None,
                 [self.preference_switch(
                     "pref-reminders",
                     "Event reminders",
-                    "A toast 10 minutes before each timed event in the cache",
+                    "A toast at every reminder time of a timed event",
                     self.preferences.reminders,
                     false,
                     context,
                     |preferences| preferences.reminders = !preferences.reminders,
                 )],
-            ))
-            .child(setting_group(
-                "Mail",
-                Some("Alerts only for new unread mail in Inbox. They show sender and subject.".into()),
-                [self.preference_switch(
-                    "pref-mail-toasts",
-                    "New mail",
-                    "A toast with sender and subject for each new Inbox message; clicking it opens the message",
-                    self.preferences.mail_toasts,
-                    false,
-                    context,
-                    |preferences| preferences.mail_toasts = !preferences.mail_toasts,
-                )],
-            ))
-            .child(muted_text(
-                "Toasts come from the tray process, so they work while the window is closed. New-mail toasts appear only while the window is closed, because the window itself syncs while it is open. Reminders use one lead time for every event; the reminder times set in Google Calendar are not read yet.",
             ))
     }
 
@@ -532,11 +516,6 @@ impl Shell {
                     setting_row(
                         "Calendar while idle in the tray",
                         "How often changes are fetched from Google Calendar",
-                        muted_text("About every 5 minutes"),
-                    ),
-                    setting_row(
-                        "Mail while idle in the tray",
-                        "How often new mail is checked",
                         muted_text("About every 5 minutes"),
                     ),
                 ],
@@ -1003,12 +982,7 @@ impl Shell {
                     .find(|account| account.account_id == account_id)
             })
             .map(|account| account.email.as_str());
-        let (title, meta) = section_heading(&self.settings_section, email);
-        let meta = if self.setup && self.settings_section == "google" {
-            "Connect Google to start using Brief"
-        } else {
-            meta
-        };
+        let title = section_heading(&self.settings_section, email);
         let controls = (self.settings_section == "google-guide")
             .then(|| {
                 ghost_button("guide-back", "Back")
@@ -1024,7 +998,7 @@ impl Shell {
         super::modules::AppHeader {
             leading: None,
             title,
-            meta: Some(meta.to_owned()),
+            meta: None,
             controls,
             primary: None,
         }
@@ -1091,12 +1065,11 @@ impl Shell {
                             .gap(px(6.0))
                             .pl(px(20.0))
                             .pr(px(10.0))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(super::chrome::title_block(header.title, header.meta)),
-                            )
+                            .child(div().flex_1().min_w_0().child(super::chrome::title_block(
+                                header.title,
+                                header.meta,
+                                false,
+                            )))
                             .children(header.controls)
                             .when(!locked, |bar| {
                                 bar.child(
@@ -1219,19 +1192,13 @@ mod tests {
     }
 
     #[test]
-    fn every_section_has_a_title_and_a_one_line_description() {
+    fn every_section_has_a_title() {
+        assert_eq!(section_heading("tray", None), "Tray and startup");
         assert_eq!(
-            section_heading("tray", None),
-            (
-                "Tray and startup".to_owned(),
-                "How Brief runs in the background"
-            )
-        );
-        assert_eq!(
-            section_heading("account:a", Some("me@example.com")).0,
+            section_heading("account:a", Some("me@example.com")),
             "me@example.com"
         );
-        assert_eq!(section_heading("unknown", None).0, "General");
+        assert_eq!(section_heading("unknown", None), "General");
         for section in [
             "general",
             "notifications",
@@ -1244,8 +1211,7 @@ mod tests {
             "google",
             "google-guide",
         ] {
-            let (title, meta) = section_heading(section, None);
-            assert!(!title.is_empty() && !meta.is_empty() && !meta.contains('\n'));
+            assert!(!section_heading(section, None).is_empty());
         }
     }
 }

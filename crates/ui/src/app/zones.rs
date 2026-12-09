@@ -17,7 +17,7 @@ use gpui_kit::component::input::InputEvent;
 pub(super) const ZONE_COLUMN: f32 = 44.0;
 const ZONE_MENU_WIDTH: f32 = 272.0;
 /// Rows of the search list.
-const ZONE_RESULTS: usize = 7;
+const ZONE_LIST_HEIGHT: f32 = 252.0;
 
 /// Which chip the dropdown belongs to.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -74,22 +74,6 @@ pub(super) fn shifted_hour_label(clock: ClockFormat, hour: u32, shift_minutes: i
     }
 }
 
-/// "2 h ahead", "7 h behind", "5 h 30 min ahead" or "Same time".
-pub(super) fn relative_text(shift_minutes: i32) -> String {
-    let (hours, minutes) = (shift_minutes.abs() / 60, shift_minutes.abs() % 60);
-    let amount = match (hours, minutes) {
-        (0, 0) => return "Same time".into(),
-        (hours, 0) => format!("{hours} h"),
-        (0, minutes) => format!("{minutes} min"),
-        (hours, minutes) => format!("{hours} h {minutes} min"),
-    };
-
-    format!(
-        "{amount} {}",
-        if shift_minutes > 0 { "ahead" } else { "behind" }
-    )
-}
-
 /// Zones whose name contains every word of `query` (underscores read as spaces), best first: a
 /// city that starts with the first word, then the rest in name order. At most `limit`.
 pub(super) fn matching_zones(query: &str, listed: &[&str], limit: usize) -> Vec<Tz> {
@@ -102,7 +86,6 @@ pub(super) fn matching_zones(query: &str, listed: &[&str], limit: usize) -> Vec<
             let name = zone.name().to_lowercase().replace('_', " ");
             let matches = words.iter().all(|word| name.contains(word));
             let city = name.rsplit('/').next().unwrap_or(&name).to_owned();
-            // Offsets such as "gmt+9" are matched through the zone's own label as well.
             (matches && name.contains('/')).then(|| {
                 (
                     !words.first().is_some_and(|word| city.starts_with(word)),
@@ -153,7 +136,7 @@ impl Shell {
         context.notify();
     }
 
-    fn set_zone_mode(
+    pub(super) fn set_zone_mode(
         &mut self,
         mode: ZoneMode,
         initial: String,
@@ -363,7 +346,6 @@ impl Shell {
     ) -> Option<Stateful<Div>> {
         let state = self.zone_menu.as_ref()?;
         let palette = p();
-        let today = Utc::now().with_timezone(&self.timezone).date_naive();
         let separator = || div().h(px(1.0)).my(px(4.0)).bg(rgb(palette.border));
         let value_row =
             |id: &'static str, label: &'static str, value: String, icon_path: &'static str| {
@@ -530,7 +512,7 @@ impl Shell {
                 let query = self.zone_input_text(context);
                 let listed = self.listed_zone_ids();
                 let listed: Vec<&str> = listed.iter().map(String::as_str).collect();
-                let results = matching_zones(&query, &listed, ZONE_RESULTS);
+                let results = matching_zones(&query, &listed, usize::MAX);
                 if let Some(input) = &state.input {
                     card = card.child(
                         div()
@@ -549,57 +531,51 @@ impl Shell {
                     );
                 }
                 let empty = results.is_empty();
-                card = card
-                    .children(results.into_iter().map(|zone| {
-                        let shift = zone_shift_minutes(zone, self.timezone, today);
-                        let zone_id = zone.name().to_owned();
-                        let offset = Utc::now().with_timezone(&zone);
-                        menu_item(
-                            SharedString::from(format!("zone-result-{}", zone.name())),
-                            default_zone_label(zone.name()),
-                            None,
-                            None,
-                        )
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .text_size(px(11.5))
-                                .text_color(rgb(palette.muted))
-                                .child(format!(
-                                    "{} · {}",
-                                    timeline::gmt_label(
-                                        chrono::Offset::fix(offset.offset()).local_minus_utc()
-                                    ),
-                                    relative_text(shift)
-                                )),
-                        )
-                        .on_click(context.listener(
-                            move |app, _, window, context| {
-                                app.pick_zone(zone_id.clone());
-                                app.focus.focus(window, context);
-                                context.notify();
-                            },
-                        ))
-                    }))
-                    .when(empty, |element| {
-                        element.child(
-                            div()
-                                .h(px(30.0))
-                                .px(px(10.0))
-                                .flex()
-                                .items_center()
-                                .text_color(rgb(palette.muted))
-                                .child("No time zone matches"),
-                        )
-                    })
-                    .child(
-                        div()
-                            .px(px(10.0))
-                            .py(px(6.0))
-                            .text_size(px(11.0))
-                            .text_color(rgb(palette.muted))
-                            .child("Shown in the left column of day and week views"),
-                    );
+                card = card.child(
+                    div()
+                        .id("zone-list")
+                        .debug_selector(|| "zone-list".into())
+                        .max_h(px(ZONE_LIST_HEIGHT))
+                        .overflow_y_scroll()
+                        .on_scroll(|_, _, context| context.stop_propagation())
+                        .children(results.into_iter().map(|zone| {
+                            let zone_id = zone.name().to_owned();
+                            let offset = Utc::now().with_timezone(&zone);
+                            menu_item(
+                                SharedString::from(format!("zone-result-{}", zone.name())),
+                                default_zone_label(zone.name()),
+                                None,
+                                None,
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_size(px(11.5))
+                                    .text_color(rgb(palette.muted))
+                                    .child(timeline::gmt_label(
+                                        chrono::Offset::fix(offset.offset()).local_minus_utc(),
+                                    )),
+                            )
+                            .on_click(context.listener(
+                                move |app, _, window, context| {
+                                    app.pick_zone(zone_id.clone());
+                                    app.focus.focus(window, context);
+                                    context.notify();
+                                },
+                            ))
+                        }))
+                        .when(empty, |element| {
+                            element.child(
+                                div()
+                                    .h(px(30.0))
+                                    .px(px(10.0))
+                                    .flex()
+                                    .items_center()
+                                    .text_color(rgb(palette.muted))
+                                    .child("No time zone matches"),
+                            )
+                        }),
+                );
             }
         }
 
@@ -609,7 +585,7 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
-    use super::{matching_zones, relative_text, shifted_hour_label, zone_shift_minutes};
+    use super::{matching_zones, shifted_hour_label, zone_shift_minutes};
     use crate::app::preferences::ClockFormat;
     use chrono::NaiveDate;
     use chrono_tz::Tz;
@@ -639,14 +615,6 @@ mod tests {
         assert_eq!(shifted_hour_label(twenty_four, 1, -120), "23:00");
         assert_eq!(shifted_hour_label(twelve, 9, -90), "7:30 AM");
         assert_eq!(shifted_hour_label(twenty_four, 9, -90), "07:30");
-    }
-
-    #[test]
-    fn the_difference_reads_as_hours_ahead_or_behind() {
-        assert_eq!(relative_text(120), "2 h ahead");
-        assert_eq!(relative_text(-420), "7 h behind");
-        assert_eq!(relative_text(330), "5 h 30 min ahead");
-        assert_eq!(relative_text(0), "Same time");
     }
 
     #[test]

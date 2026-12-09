@@ -2,7 +2,6 @@
 #[cfg(all(test, feature = "ui-tests"))]
 extern crate gpui_kit as gpui;
 mod app;
-mod brand;
 mod demo;
 mod fonts;
 mod mail;
@@ -18,7 +17,7 @@ use brief_platform::{
 };
 use gpui_kit::{prelude::*, *};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 pub const WINDOW_TITLE: &str = "Brief";
 
@@ -164,7 +163,7 @@ fn main() {
         (handle, Some(updates))
     };
     gpui_kit::application()
-        .with_assets(brand::Assets)
+        .with_assets(gpui_kit::assets::AllAssets)
         .run(move |context| {
             gpui_kit::init(context);
             fonts::register(context);
@@ -184,8 +183,13 @@ fn main() {
                         demo::Variant::Healthy
                     };
                 let today = chrono::Utc::now().with_timezone(&demo::ZONE).date_naive();
-                initial.snapshot =
-                    Arc::new(demo::snapshot_for(variant, today, preferences.sunday_first));
+                let mut snapshot = demo::snapshot_for(variant, today, preferences.sunday_first);
+                if request.agenda && variant == demo::Variant::Healthy {
+                    snapshot
+                        .events
+                        .extend(demo::flyout_events(chrono::Utc::now()));
+                }
+                initial.snapshot = Arc::new(snapshot);
                 initial.snapshot_loaded = true;
                 if setup == Some("signing-in") {
                     initial.sign_in = service::SignInState::Waiting;
@@ -381,14 +385,42 @@ pub fn show_event(event: brief_calendar::CalendarEvent, context: &mut App) {
 }
 
 /// The tray flyout (left click). It removes itself once it has been active and loses focus; the
-/// process ends with it only when nothing else is open.
+/// process ends with it only when nothing else is open. A process that has not read the cache yet
+/// waits (at most 0.6 s) for the first snapshot, so the window opens at the height of its content
+/// and is not resized after it is shown.
 fn open_agenda(context: &mut App) {
+    let (model, demo) = {
+        let state = context.global::<DesktopState>();
+        (state.model.clone(), state.launch.demo)
+    };
+    if demo || model.read(context).snapshot_loaded {
+        return show_agenda(context);
+    }
+    context
+        .spawn(async move |context| {
+            for _ in 0..40 {
+                if context.update(|context| model.read(context).snapshot_loaded) {
+                    break;
+                }
+                context
+                    .background_executor()
+                    .timer(Duration::from_millis(15))
+                    .await;
+            }
+            context.update(show_agenda);
+        })
+        .detach();
+}
+
+fn show_agenda(context: &mut App) {
     let (model, service, demo) = {
         let state = context.global::<DesktopState>();
         (state.model.clone(), state.handle.clone(), state.launch.demo)
     };
     service.sync_now();
-    let bounds = platform::agenda_bounds(context, !demo);
+    let preferences = Preferences::load_from_data_directory();
+    let height = app::flyout_height_for(model.read(context), &preferences);
+    let bounds = platform::agenda_bounds(context, !demo, height);
     let opened = context.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -400,16 +432,9 @@ fn open_agenda(context: &mut App) {
             ..Default::default()
         },
         |window, context| {
-            let view = context.new(|context| {
-                Shell::new(
-                    window,
-                    context,
-                    true,
-                    model,
-                    service,
-                    Preferences::load_from_data_directory(),
-                )
-            });
+            platform::round_flyout_corners(window);
+            let view = context
+                .new(|context| Shell::new(window, context, true, model, service, preferences));
             if demo {
                 view.update(context, |app, _| app.use_demo_mail());
             }

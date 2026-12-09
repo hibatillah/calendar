@@ -12,12 +12,10 @@ use crate::service::snapshot::split_calendar_key;
 use crate::theme::{RADIUS_MD, UPCOMING_PANEL_WIDTH};
 use crate::widgets::{icon, tip};
 
-/// Which calendar's panel is open and whether it is pinned (a pinned panel stays open after an
-/// event is picked from it).
+/// Which calendar's panel is open.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct UpcomingPanel {
     pub(super) calendar_key: String,
-    pub(super) pinned: bool,
 }
 
 /// Events grouped by the local day of their start, in the order given.
@@ -151,14 +149,9 @@ impl Shell {
             self.close_upcoming(context);
             return;
         }
-        let pinned = self
-            .upcoming_panel
-            .as_ref()
-            .is_some_and(|panel| panel.pinned);
         self.release_upcoming_list();
         self.upcoming_panel = Some(UpcomingPanel {
             calendar_key: calendar_key.to_owned(),
-            pinned,
         });
         self.request_upcoming_list();
         self.close_calendar_layers();
@@ -200,46 +193,7 @@ impl Shell {
         let date = event.start.with_timezone(&self.timezone).date_naive();
         self.select_date(date);
         self.show_details(event, context);
-        if self
-            .upcoming_panel
-            .as_ref()
-            .is_some_and(|panel| !panel.pinned)
-        {
-            self.close_upcoming(context);
-        }
-    }
-
-    /// A new event in the panel's calendar.
-    fn new_event_in_panel_calendar(&mut self, window: &mut Window, context: &mut Context<Self>) {
-        let Some(key) = self
-            .upcoming_panel
-            .as_ref()
-            .map(|panel| panel.calendar_key.clone())
-        else {
-            return;
-        };
-        let Some(color) = self
-            .writable_calendars()
-            .find(|calendar| calendar.key == key)
-            .map(|calendar| calendar.color)
-        else {
-            self.write_notice =
-                Some("This calendar is read-only, so it cannot hold new events.".into());
-            context.notify();
-            return;
-        };
-        let (date, minute) = self.new_event_slot();
-        match self.draft(date, minute, 30) {
-            Ok(mut draft) => {
-                draft.calendar_id = key;
-                draft.color = color;
-                self.show_draft(draft, window, context);
-            }
-            Err(reason) => {
-                self.write_notice = Some(reason);
-                context.notify();
-            }
-        }
+        self.close_upcoming(context);
     }
 
     /// The docked panel; `None` while it is closed.
@@ -270,7 +224,7 @@ impl Shell {
         let note = panel_note(&upcoming);
         let today = Utc::now().with_timezone(&self.timezone).date_naive();
         let (retry_account, retry_calendar) = (account_id.to_owned(), calendar_id.to_owned());
-        let (menu_key, pinned) = (panel.calendar_key.clone(), panel.pinned);
+        let menu_key = panel.calendar_key.clone();
         let header_button =
             |id: &'static str, path: &'static str, tooltip: &'static str, on: bool| {
                 tip(div().id(id), tooltip)
@@ -456,35 +410,6 @@ impl Shell {
                                     context.notify();
                                 }),
                             ),
-                        )
-                        .child(
-                            header_button(
-                                "upcoming-new",
-                                "icons/plus.svg",
-                                "New event in this calendar",
-                                false,
-                            )
-                            .on_click(context.listener(
-                                |app, _, window, context| {
-                                    app.new_event_in_panel_calendar(window, context)
-                                },
-                            )),
-                        )
-                        .child(
-                            header_button(
-                                "upcoming-pin",
-                                "icons/pin.svg",
-                                if pinned { "Unpin" } else { "Pin: keep it open" },
-                                pinned,
-                            )
-                            .on_click(context.listener(
-                                |app, _, _, context| {
-                                    if let Some(panel) = &mut app.upcoming_panel {
-                                        panel.pinned = !panel.pinned;
-                                    }
-                                    context.notify();
-                                },
-                            )),
                         )
                         .child(
                             header_button(

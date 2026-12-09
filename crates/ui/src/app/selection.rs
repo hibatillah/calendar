@@ -107,9 +107,7 @@ impl Shell {
                     return None;
                 }
                 let day_width = self.day_width(window);
-                let x = f32::from(position.x - bounds.origin.x) - self.gutter_width()
-                    + self.horizontal_fraction * day_width;
-                let y = f32::from(position.y - bounds.origin.y - self.scroll.offset().y);
+                let (x, y) = self.grid_point(position, window);
 
                 // A partly visible column at the right edge counts too: it is drawn, and the
                 // pointer being inside the grid already bounds `x`.
@@ -125,7 +123,7 @@ impl Shell {
     /// Adds or removes an event from the multi-selection (Ctrl+click).
     pub(super) fn toggle_multi_selection(&mut self, event_id: &str, context: &mut Context<Self>) {
         // The open editor stays selected (and visible) until it is saved or cancelled.
-        if self.editor.is_some() {
+        if self.sheet.is_some() {
             return;
         }
         if let Some(index) = self.multi_selected.iter().position(|id| id == event_id) {

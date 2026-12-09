@@ -14,6 +14,7 @@
 
 mod autostart;
 mod control;
+mod menu_theme;
 mod preferences;
 mod reminders;
 mod summary;
@@ -45,6 +46,7 @@ use windows::{
             WindowsAndMessaging::{
                 AllowSetForegroundWindow, DispatchMessageW, GetMessageW, GetSystemMetrics, MSG,
                 PM_NOREMOVE, PeekMessageW, SM_CXSMICON, TranslateMessage, WM_APP, WM_LBUTTONUP,
+                WM_RBUTTONUP,
             },
         },
     },
@@ -107,6 +109,7 @@ fn main() {
         tracing::warn!(action = "legacy_migration_failed", ?error);
     }
     toast::init_identity();
+    menu_theme::apply(TrayPreferences::load().unwrap_or_default().theme);
     // Reconcile the Run entry with the preference, so an edited file converges. Only the installed
     // copy does it: a build run from a folder must not take over the entry of the installed one.
     if let Ok(executable) = std::env::current_exe()
@@ -137,7 +140,6 @@ fn main() {
     let open = MenuItem::with_id("open", "Open Brief", true, None);
     let next = MenuItem::with_id("next", "No more events today", false, None);
     let new_event = MenuItem::with_id("new_event", "New event", true, None);
-    let new_message = MenuItem::with_id("new_message", "New message", true, None);
     let sync = MenuItem::with_id("sync", "Sync now", true, None);
     let last_synced = MenuItem::with_id("last_synced", "Not synced yet", false, None);
     let settings = MenuItem::with_id("settings", "Settings", true, None);
@@ -146,7 +148,6 @@ fn main() {
     let built = menu.append_items(&[
         &open,
         &new_event,
-        &new_message,
         &PredefinedMenuItem::separator(),
         &next,
         &PredefinedMenuItem::separator(),
@@ -230,7 +231,6 @@ fn main() {
             match event.id.0.as_str() {
                 "open" => launch_ui(None),
                 "new_event" => launch_ui(Some("--new-event")),
-                "new_message" => launch_ui(Some("--new-message")),
                 "settings" => launch_ui(Some("--settings")),
                 "sync" => {
                     let _ = sender.send(Message::SyncNow);
@@ -265,8 +265,14 @@ unsafe extern "system" fn tray_click(
     _subclass: usize,
     _data: usize,
 ) -> LRESULT {
-    if message == WM_USER_TRAYICON && lparam.0 as u32 == WM_LBUTTONUP {
-        launch_ui(Some("--agenda"));
+    if message == WM_USER_TRAYICON {
+        match lparam.0 as u32 {
+            WM_LBUTTONUP => launch_ui(Some("--agenda")),
+            // The menu opens in `tray-icon`'s handler right after this one: set its theme first,
+            // from the choice the UI saved, so a change of theme shows at the next right click.
+            WM_RBUTTONUP => menu_theme::apply(TrayPreferences::load().unwrap_or_default().theme),
+            _ => (),
+        }
     }
 
     // SAFETY: passes the message on unchanged to the next handler of this window.

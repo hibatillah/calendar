@@ -1,25 +1,33 @@
-//! Where the event form sits: beside the event card it belongs to, docked to the left or right
-//! edge of the calendar area, or free where the user dropped it.
+//! Where the event sheet sits: beside the event card it belongs to, or docked in one of the two
+//! snap zones at the sides of the time grid.
 //!
-//! The form opens to the right of the draft or selected event block (to the left when there is no
-//! room). While its header is held it follows the pointer 1:1, clamped inside the window and
-//! below the top bar. A drop within `EDGE_ZONE` of the calendar's left or right edge docks it flush
-//! to that side (it stays docked across week navigation); a drop anywhere else leaves it where it
-//! was dropped, except that a docked card dropped away from both edges returns to its event.
+//! The sheet opens to the right of the draft or selected event block (to the left when there is no
+//! room). While its header is held it follows the pointer 1:1 and both snap zones are drawn on the
+//! grid; the one the pointer or the card is over turns blue. Releasing over a zone docks the sheet
+//! into exactly that rectangle (it never covers the time gutter or the date header and stays docked
+//! across navigation); releasing anywhere else sends it back beside its event. Both moves are a
+//! short spring (`spring`) that settles in `SPRING_SECONDS`, with no timer left running after.
 
 use super::*;
 use crate::theme::HEADER_HEIGHT;
+use std::time::Instant;
 
-/// Width of the form.
+/// Width of the sheet.
 pub(super) const FORM_WIDTH: f32 = 284.0;
-/// The form never comes closer than this to a window edge.
+/// The sheet never comes closer than this to a window edge.
 const MARGIN: f32 = 12.0;
-/// Clear space between the event block and the form.
+/// Clear space between the event block and the sheet.
 const GAP: f32 = 12.0;
-/// A drop within this distance of the calendar's left or right edge docks the form.
-pub(super) const EDGE_ZONE: f32 = 96.0;
 /// A placed card stays under the top bar's window controls.
 pub(super) const TOP_INSET: f32 = 56.0;
+/// A snap zone keeps this distance from the grid's edges.
+pub(super) const ZONE_INSET: f32 = 8.0;
+/// The pointer or the card centre counts as over a zone this far outside it.
+const ZONE_REACH: f32 = 40.0;
+/// A zone is never shorter than this.
+const ZONE_MIN_HEIGHT: f32 = 220.0;
+/// The spring of a drop is over after this long.
+pub(super) const SPRING_SECONDS: f32 = 0.4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Side {
@@ -34,21 +42,102 @@ pub(super) struct FormDrag {
     pub(super) position: (f32, f32),
 }
 
-/// Where a finished drag leaves the card.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum Release {
-    Dock(Side),
-    /// Back beside the event block.
-    Anchored,
+/// The spring after a drop: the sheet was at `from` with `from_height` and settles on its place.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct FormAnim {
+    pub(super) from: (f32, f32),
+    pub(super) from_height: f32,
+    pub(super) started: Instant,
 }
 
-/// The block of the event the form belongs to, in window pixels.
+/// A rectangle in window pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct AnchorRect {
     pub(super) left: f32,
     pub(super) top: f32,
     pub(super) right: f32,
     pub(super) bottom: f32,
+}
+
+impl AnchorRect {
+    fn contains(&self, point: (f32, f32), reach: f32) -> bool {
+        point.0 >= self.left - reach
+            && point.0 <= self.right + reach
+            && point.1 >= self.top - reach
+            && point.1 <= self.bottom + reach
+    }
+
+    fn center_x(&self) -> f32 {
+        (self.left + self.right) / 2.0
+    }
+
+    pub(super) fn height(&self) -> f32 {
+        self.bottom - self.top
+    }
+}
+
+/// The two snap zones of a time grid: `area` is the scrolling grid (below the day header and the
+/// all-day row), `gutter` the width of its time columns. Each is as wide as the sheet and as tall
+/// as the grid, inset from its edges, and the left one starts after the gutter.
+pub(super) fn snap_zones(area: AnchorRect, gutter: f32) -> (AnchorRect, AnchorRect) {
+    let top = area.top + ZONE_INSET;
+    let bottom = (area.bottom - ZONE_INSET).max(top + ZONE_MIN_HEIGHT);
+    let left = area.left + gutter + ZONE_INSET;
+    let right = (area.right - ZONE_INSET).max(left + FORM_WIDTH);
+
+    (
+        AnchorRect {
+            left,
+            top,
+            right: left + FORM_WIDTH,
+            bottom,
+        },
+        AnchorRect {
+            left: right - FORM_WIDTH,
+            top,
+            right,
+            bottom,
+        },
+    )
+}
+
+/// The zone a drag is approaching: the one that holds the pointer or the card's centre (a little
+/// outside counts), the nearer when both do.
+pub(super) fn active_zone(
+    pointer: (f32, f32),
+    card_corner: (f32, f32),
+    card: (f32, f32),
+    zones: (AnchorRect, AnchorRect),
+) -> Option<Side> {
+    let centre = (card_corner.0 + card.0 / 2.0, card_corner.1 + card.1 / 2.0);
+    let near =
+        |zone: &AnchorRect| zone.contains(pointer, ZONE_REACH) || zone.contains(centre, ZONE_REACH);
+    let distance = |zone: &AnchorRect| (centre.0 - zone.center_x()).abs();
+    match (near(&zones.0), near(&zones.1)) {
+        (true, true) => Some(if distance(&zones.0) <= distance(&zones.1) {
+            Side::Left
+        } else {
+            Side::Right
+        }),
+        (true, false) => Some(Side::Left),
+        (false, true) => Some(Side::Right),
+        (false, false) => None,
+    }
+}
+
+/// Underdamped spring response from 0 to 1 (damping ratio 0.7: about 4.6 % overshoot at 0.27 s,
+/// within 1 % at 0.4 s). Exactly 1 from `SPRING_SECONDS` on.
+pub(super) fn spring(seconds: f32) -> f32 {
+    if seconds <= 0.0 {
+        return 0.0;
+    }
+    if seconds >= SPRING_SECONDS {
+        return 1.0;
+    }
+    const DECAY: f32 = 11.41;
+    const FREQUENCY: f32 = 11.64;
+    1.0 - (-DECAY * seconds).exp()
+        * ((FREQUENCY * seconds).cos() + DECAY / FREQUENCY * (FREQUENCY * seconds).sin())
 }
 
 /// The card's top-left corner so that it is beside `anchor`: to its right when it fits, else to
@@ -75,22 +164,6 @@ pub(super) fn beside(anchor: AnchorRect, card: (f32, f32), viewport: (f32, f32))
     )
 }
 
-/// The card's corner when docked: flush to the window's right edge or to the left edge of the
-/// content column (`content_left`, so the sidebar stays visible).
-pub(super) fn docked(
-    side: Side,
-    card: (f32, f32),
-    viewport: (f32, f32),
-    content_left: f32,
-) -> (f32, f32) {
-    let left = match side {
-        Side::Left => content_left,
-        Side::Right => viewport.0 - card.0,
-    };
-
-    (left.max(0.0), TOP_INSET.min((viewport.1 - card.1).max(0.0)))
-}
-
 /// `position` kept inside the window and under the top bar.
 pub(super) fn keep_inside(
     position: (f32, f32),
@@ -115,47 +188,182 @@ pub(super) fn follow(
     keep_inside((pointer.0 - grab.0, pointer.1 - grab.1), card, viewport)
 }
 
-/// What a drop at `position` (the card's corner) means: a dock when the card is within
-/// `EDGE_ZONE` of the calendar's left edge (`content_left`) or the window's right edge, else back
-/// beside its event: the card stays where it is only while the pointer holds it.
-pub(super) fn release(
-    position: (f32, f32),
-    card: (f32, f32),
-    viewport: (f32, f32),
-    content_left: f32,
-) -> Release {
-    let from_left = position.0 - content_left;
-    let from_right = viewport.0 - (position.0 + card.0);
-    match (from_left <= EDGE_ZONE, from_right <= EDGE_ZONE) {
-        (true, true) if from_left <= from_right => Release::Dock(Side::Left),
-        (true, true) | (false, true) => Release::Dock(Side::Right),
-        (true, false) => Release::Dock(Side::Left),
-        (false, false) => Release::Anchored,
-    }
-}
-
 impl Shell {
-    /// The card's corner for this frame, from the drag, the dock or the event block, in that
-    /// order.
-    pub(super) fn form_position(&self, card: (f32, f32), viewport: (f32, f32)) -> (f32, f32) {
-        if let Some(drag) = self.form_drag {
-            return keep_inside(drag.position, card, viewport);
-        }
-        if let Some(side) = self.form_dock {
-            return docked(side, card, viewport, self.sidebar_width());
-        }
-        match self.event_anchor.get() {
-            Some(bounds) => beside(
+    /// The time grid's rectangle and the width of its gutter; in the month view (no time grid)
+    /// the content column below the header and the weekday row.
+    fn zone_area(&self, viewport: (f32, f32)) -> (AnchorRect, f32) {
+        let bounds = self.scroll.bounds();
+        if self.view != GridView::Month && f32::from(bounds.size.height) > 0.0 {
+            return (
                 AnchorRect {
                     left: f32::from(bounds.left()),
                     top: f32::from(bounds.top()),
                     right: f32::from(bounds.right()),
                     bottom: f32::from(bounds.bottom()),
                 },
-                card,
-                viewport,
-            ),
-            None => docked(Side::Right, card, viewport, self.sidebar_width()),
+                self.gutter_width(),
+            );
+        }
+
+        (
+            AnchorRect {
+                left: self.sidebar_width(),
+                top: HEADER_HEIGHT + 30.0,
+                right: viewport.0,
+                bottom: viewport.1,
+            },
+            0.0,
+        )
+    }
+
+    pub(super) fn snap_zone_rects(&self, viewport: (f32, f32)) -> (AnchorRect, AnchorRect) {
+        let (area, gutter) = self.zone_area(viewport);
+
+        snap_zones(area, gutter)
+    }
+
+    fn dock_zone(&self, side: Side, viewport: (f32, f32)) -> AnchorRect {
+        let zones = self.snap_zone_rects(viewport);
+        match side {
+            Side::Left => zones.0,
+            Side::Right => zones.1,
+        }
+    }
+
+    /// The zone the held card is approaching, while a header drag is in progress.
+    pub(super) fn approaching_zone(&self, window: &Window) -> Option<Side> {
+        let drag = self.form_drag?;
+        let viewport = (
+            f32::from(window.viewport_size().width),
+            f32::from(window.viewport_size().height),
+        );
+        let card = self.form_card(0.0);
+
+        active_zone(
+            (drag.position.0 + drag.grab.0, drag.position.1 + drag.grab.1),
+            drag.position,
+            card,
+            self.snap_zone_rects(viewport),
+        )
+    }
+
+    /// The sheet's height while it is docked (animated from the height it had when dropped).
+    pub(super) fn forced_form_height(&self, viewport: (f32, f32)) -> Option<f32> {
+        if self.form_drag.is_some() {
+            return None;
+        }
+        let zone = self.dock_zone(self.form_dock?, viewport);
+        let target = zone.height();
+        let from = self
+            .form_anim
+            .map(|anim| anim.from_height)
+            .unwrap_or(target);
+        let progress = self.form_anim_progress();
+
+        Some((target + (from - target) * (1.0 - progress)).max(120.0))
+    }
+
+    /// 1.0 at rest; the spring's value while a drop is animating.
+    fn form_anim_progress(&self) -> f32 {
+        self.form_anim
+            .map_or(1.0, |anim| spring(anim.started.elapsed().as_secs_f32()))
+    }
+
+    /// Where the layout puts the block of the sheet's event, before the block has reported its
+    /// own bounds: its day column and its minutes on the scrolled grid (a block that shares its
+    /// column with another is corrected by the measured bounds a frame later). `None` in the
+    /// month view, for an all-day event or while the grid has not been laid out.
+    fn estimated_anchor(&self, viewport: (f32, f32)) -> Option<AnchorRect> {
+        if self.view == GridView::Month {
+            return None;
+        }
+        let event = self
+            .sheet
+            .as_ref()
+            .map(|sheet| &sheet.base)
+            .or(self.selected.as_ref())?;
+        let grid = self.scroll.bounds();
+        if event.all_day || f32::from(grid.size.width) <= 0.0 {
+            return None;
+        }
+        let start = event.start.with_timezone(&self.timezone);
+        let day = (start.date_naive() - self.first_displayed_date()).num_days();
+        let day_width = self.day_width_for(viewport.0);
+        let minute_height = self.hour_height() / 60.0;
+        let start_minute = (start.hour() * 60 + start.minute()) as f32;
+        let length = ((event.end - event.start).num_minutes() as f32).max(15.0);
+        let left = f32::from(grid.origin.x) + self.gutter_width() + day as f32 * day_width
+            - self.horizontal_fraction * day_width
+            + 1.0
+            + timeline::EVENT_INSET;
+        let top = f32::from(grid.origin.y)
+            + f32::from(self.scroll.offset().y)
+            + start_minute * minute_height
+            + 1.0;
+
+        Some(AnchorRect {
+            left,
+            top,
+            right: left + day_width - 1.0 - 2.0 * timeline::EVENT_INSET,
+            bottom: top + (length * minute_height - 2.0).max(15.0),
+        })
+    }
+
+    /// The card's corner for this frame, from the drag, the dock or the event block, in that
+    /// order; a drop's spring moves it from where it was released.
+    pub(super) fn form_position(&self, card: (f32, f32), viewport: (f32, f32)) -> (f32, f32) {
+        if let Some(drag) = self.form_drag {
+            return keep_inside(drag.position, card, viewport);
+        }
+        let target = if let Some(side) = self.form_dock {
+            let zone = self.dock_zone(side, viewport);
+            (zone.left, zone.top)
+        } else {
+            match self.event_anchor.get() {
+                Some(bounds) => beside(
+                    AnchorRect {
+                        left: f32::from(bounds.left()),
+                        top: f32::from(bounds.top()),
+                        right: f32::from(bounds.right()),
+                        bottom: f32::from(bounds.bottom()),
+                    },
+                    card,
+                    viewport,
+                ),
+                None => match self.estimated_anchor(viewport) {
+                    // The block has not reported its bounds yet (the first frame): where the
+                    // layout puts it, so the sheet opens at its final place.
+                    Some(block) => beside(block, card, viewport),
+                    None => {
+                        let zone = self.dock_zone(Side::Right, viewport);
+                        (zone.left, zone.top)
+                    }
+                },
+            }
+        };
+        match self.form_anim {
+            Some(anim) => {
+                let remaining = 1.0 - self.form_anim_progress();
+
+                (
+                    target.0 + (anim.from.0 - target.0) * remaining,
+                    target.1 + (anim.from.1 - target.1) * remaining,
+                )
+            }
+            None => target,
+        }
+    }
+
+    /// Asks for the next frame while a drop's spring runs and ends it when it has settled, so
+    /// nothing animates (or wakes the window) at rest.
+    pub(super) fn tick_form_anim(&mut self, window: &mut Window) {
+        let Some(anim) = self.form_anim else {
+            return;
+        };
+        if anim.started.elapsed().as_secs_f32() >= SPRING_SECONDS {
+            self.form_anim = None;
+        } else {
+            window.request_animation_frame();
         }
     }
 
@@ -175,6 +383,7 @@ impl Shell {
 
     pub(super) fn begin_form_drag(&mut self, pointer: Point<Pixels>, context: &mut Context<Self>) {
         let (left, top) = self.form_origin.get();
+        self.form_anim = None;
         self.form_drag = Some(FormDrag {
             grab: (f32::from(pointer.x) - left, f32::from(pointer.y) - top),
             position: (left, top),
@@ -204,7 +413,8 @@ impl Shell {
         }
     }
 
-    /// The drag ends: see [`release`].
+    /// The drag ends: a zone that the pointer or the card is over takes the sheet, else it goes
+    /// back beside its event; either way a spring carries it from where it was released.
     pub(super) fn drop_form(
         &mut self,
         pointer: Point<Pixels>,
@@ -225,12 +435,19 @@ impl Shell {
             card,
             viewport,
         );
-        let outcome = release(position, card, viewport, self.sidebar_width());
-        self.form_dock = match outcome {
-            Release::Dock(side) => Some(side),
-            Release::Anchored => None,
-        };
-        tracing::info!(action = "event_form_dropped", outcome = ?outcome);
+        let zone = active_zone(
+            (f32::from(pointer.x), f32::from(pointer.y)),
+            position,
+            card,
+            self.snap_zone_rects(viewport),
+        );
+        self.form_dock = zone;
+        self.form_anim = Some(FormAnim {
+            from: position,
+            from_height: card.1,
+            started: Instant::now(),
+        });
+        tracing::info!(action = "event_sheet_dropped", zone = ?zone);
         context.notify();
     }
 }
@@ -242,7 +459,12 @@ mod tests {
 
     const VIEWPORT: (f32, f32) = (960.0, 600.0);
     const CARD: (f32, f32) = (FORM_WIDTH, 400.0);
-    const CONTENT_LEFT: f32 = 241.0;
+    const GRID: AnchorRect = AnchorRect {
+        left: 241.0,
+        top: 80.0,
+        right: 1400.0,
+        bottom: 600.0,
+    };
 
     fn block(left: f32, top: f32) -> AnchorRect {
         AnchorRect {
@@ -298,24 +520,50 @@ mod tests {
     }
 
     #[test]
-    fn a_drop_near_a_calendar_edge_docks_and_the_middle_does_not() {
-        let at = |left: f32| release((left, 200.0), CARD, VIEWPORT, CONTENT_LEFT);
-        assert_eq!(at(CONTENT_LEFT), Release::Dock(Side::Left));
-        assert_eq!(at(CONTENT_LEFT + EDGE_ZONE), Release::Dock(Side::Left));
-        // The sidebar is not the calendar: a card over it is still within the left zone.
-        assert_eq!(at(0.0), Release::Dock(Side::Left));
-        let right = VIEWPORT.0 - CARD.0;
-        assert_eq!(at(right), Release::Dock(Side::Right));
-        assert_eq!(at(right - EDGE_ZONE), Release::Dock(Side::Right));
-        // Centre: back beside the event, whether or not the card was docked.
-        assert_eq!(at(CONTENT_LEFT + EDGE_ZONE + 10.0), Release::Anchored);
+    fn the_zones_sit_inside_the_grid_clear_of_the_gutter_and_the_header() {
+        let (left, right) = snap_zones(GRID, 56.0);
+        // The left zone starts after the gutter, inset; the right one ends at the grid, inset.
+        assert_eq!(left.left, GRID.left + 56.0 + ZONE_INSET);
+        assert_eq!(right.right, GRID.right - ZONE_INSET);
+        assert_eq!(left.top, GRID.top + ZONE_INSET);
+        assert_eq!(left.bottom, GRID.bottom - ZONE_INSET);
+        assert_eq!(right.top, left.top);
+        assert_eq!(left.right - left.left, FORM_WIDTH);
+        assert_eq!(right.right - right.left, FORM_WIDTH);
+        assert!(left.right <= right.left, "the zones do not overlap");
+        // Extra time-zone columns push the left zone right.
+        assert_eq!(snap_zones(GRID, 100.0).0.left, left.left + 44.0);
     }
 
     #[test]
-    fn a_docked_form_sits_flush_against_its_edge() {
-        let (left, top) = docked(Side::Right, CARD, VIEWPORT, CONTENT_LEFT);
-        assert_eq!((left, top), (VIEWPORT.0 - FORM_WIDTH, TOP_INSET));
-        let (left, _) = docked(Side::Left, CARD, VIEWPORT, CONTENT_LEFT);
-        assert_eq!(left, CONTENT_LEFT);
+    fn the_zone_under_the_pointer_or_the_card_is_the_active_one() {
+        let zones = snap_zones(GRID, 56.0);
+        let card_at = |left: f32| (left, 150.0);
+        // Pointer inside the left zone.
+        assert_eq!(
+            active_zone((zones.0.left + 20.0, 200.0), card_at(0.0), CARD, zones),
+            Some(Side::Left)
+        );
+        // Pointer far away but the card's centre is inside the right zone.
+        assert_eq!(
+            active_zone((500.0, 90.0), card_at(zones.1.left), CARD, zones),
+            Some(Side::Right)
+        );
+        // Centre of the grid: no zone.
+        assert_eq!(
+            active_zone((740.0, 300.0), card_at(600.0), (FORM_WIDTH, 200.0), zones),
+            None
+        );
+    }
+
+    #[test]
+    fn the_spring_overshoots_a_little_and_settles() {
+        assert_eq!(spring(0.0), 0.0);
+        assert_eq!(spring(SPRING_SECONDS), 1.0);
+        let peak = (1..40)
+            .map(|step| spring(step as f32 * 0.01))
+            .fold(0.0_f32, f32::max);
+        assert!(peak > 1.03 && peak < 1.07, "overshoot {peak}");
+        assert!((spring(SPRING_SECONDS - 0.01) - 1.0).abs() < 0.02);
     }
 }

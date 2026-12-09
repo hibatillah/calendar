@@ -698,8 +698,8 @@ fn the_tray_flyout_draws_calendar_only_while_mail_is_frozen(context: &mut TestAp
         app.use_demo_mail();
         assert!(app.agenda_only);
     });
-    // The flyout size: 340 wide, scrolls inside when the content is taller.
-    draw(&app, context, 340.0, 620.0);
+    // The flyout size: 300 wide, scrolls inside when the content is taller.
+    draw(&app, context, 300.0, 620.0);
     // Calendar only: the surface is exactly its content, shorter than the window (which
     // `fit_flyout` shrinks to it), and nothing of Mail is listed.
     let surface = context
@@ -707,7 +707,7 @@ fn the_tray_flyout_draws_calendar_only_while_mail_is_frozen(context: &mut TestAp
         .expect("flyout surface");
     assert!(surface.size.height < px(620.0), "{:?}", surface.size);
     assert!(context.debug_bounds("agenda-mail-demo").is_none());
-    draw(&app, context, 340.0, 400.0);
+    draw(&app, context, 300.0, 400.0);
 
     // Without Gmail the mail part says so instead of staying empty.
     send(
@@ -715,7 +715,7 @@ fn the_tray_flyout_draws_calendar_only_while_mail_is_frozen(context: &mut TestAp
         context,
         Update::Snapshot(snapshot(MailAccountState::NotGranted, false, Vec::new())),
     );
-    draw(&app, context, 340.0, 620.0);
+    draw(&app, context, 300.0, 620.0);
 }
 
 #[gpui::test]
@@ -868,4 +868,48 @@ fn compose_ignores_module_shortcuts_clears_the_header_band_and_escape_closes_it(
     });
     context.simulate_keystrokes("escape escape");
     app.read_with(context, |app, _| assert!(!app.mail.composing()));
+}
+
+/// The window opens at the height computed from the data alone; the drawn surface must be exactly
+/// that tall (the part of a window the surface does not cover is what showed as a white block).
+#[gpui::test]
+fn the_flyout_height_estimate_equals_the_drawn_surface(context: &mut TestAppContext) {
+    context.update(gpui_kit::init);
+    let model = context.new(|_| Model::default());
+    let feed = model.clone();
+    let preferences = Preferences::default();
+    let shown = Preferences::default();
+    let (app, context) = context.add_window_view(|window, context| {
+        Shell::new(window, context, true, model, Handle::disconnected(), shown)
+    });
+    let mut snapshot = crate::demo::snapshot_for(
+        crate::demo::Variant::Healthy,
+        Utc::now().with_timezone(&crate::demo::ZONE).date_naive(),
+        false,
+    );
+    snapshot
+        .events
+        .extend(crate::demo::flyout_events(Utc::now()));
+
+    for (label, update) in [
+        (
+            "empty",
+            Update::Snapshot(crate::demo::snapshot_for(
+                crate::demo::Variant::Empty,
+                Utc::now().date_naive(),
+                false,
+            )),
+        ),
+        ("busy", Update::Snapshot(snapshot)),
+    ] {
+        send(&feed, context, update);
+        let estimate = feed.read_with(context, |model, _| {
+            crate::app::flyout_height_for(model, &preferences)
+        });
+        draw(&app, context, 300.0, 620.0);
+        let surface = context
+            .debug_bounds("agenda-surface")
+            .expect("flyout surface");
+        assert_eq!(f32::from(surface.size.height), estimate, "{label}");
+    }
 }

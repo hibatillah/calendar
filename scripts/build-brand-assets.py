@@ -6,9 +6,9 @@
 
 Usage: uv run scripts/build-brand-assets.py
 
-Writes assets/brand/brief.ico (app icon), tray-light-taskbar.ico, tray-dark-taskbar.ico and
-installer/windows/banner.bmp, dialog.bmp. Sizes 24 px and below use the small cut from the icon
-sheet (wider gap between tile and sun).
+Writes assets/brand/brief.ico (app icon, from mark.svg), tray-light-taskbar.ico, tray-dark-taskbar.ico
+(the "b" alone, dark or light, so it shows on either taskbar) and installer/windows/banner.bmp,
+dialog.bmp.
 """
 import io
 import struct
@@ -23,9 +23,9 @@ INSTALLER = ROOT / "installer" / "windows"
 
 PAPER = "#FAFAF7"
 INK = "#171717"
-APP_SIZES = (16, 20, 24, 32, 40, 48, 64, 128, 256)
+TILE = "#202020"
+APP_SIZES = (16, 20, 24, 32, 40, 48, 64, 256)
 TRAY_SIZES = (16, 20, 24, 32, 40, 48)
-SMALL_CUT_LIMIT = 24
 
 
 def render(svg_text: str, width: int, height: int | None = None) -> bytes:
@@ -59,13 +59,12 @@ def mark_group(path: Path) -> str:
 
 
 def installer_images() -> None:
-    mark = mark_group(BRAND / "mark-on-dark.svg")
+    mark = mark_group(BRAND / "mark.svg")
     banner = (
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 493 58" width="493" height="58">'
         f'<rect width="493" height="58" fill="{PAPER}"/>'
         f'<rect y="57" width="493" height="1" fill="#E7E5DE"/>'
-        f'<rect x="433" y="9" width="40" height="40" rx="10" fill="{INK}"/>'
-        f'<g transform="translate(439 15) scale(0.109)">{mark}</g></svg>'
+        f'<g transform="translate(433 9) scale(0.15625)">{mark}</g></svg>'
     )
     dialog = (
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 493 312" width="493" height="312">'
@@ -78,12 +77,8 @@ def installer_images() -> None:
 
 
 def main() -> None:
-    app_large = (BRAND / "app-icon.svg").read_text(encoding="utf-8")
-    app_small = (BRAND / "app-icon-small.svg").read_text(encoding="utf-8")
-    write_ico(
-        BRAND / "brief.ico",
-        [(size, render(app_small if size <= SMALL_CUT_LIMIT else app_large, size)) for size in APP_SIZES],
-    )
+    app = (BRAND / "mark.svg").read_text(encoding="utf-8")
+    write_ico(BRAND / "brief.ico", [(size, render(app, size)) for size in APP_SIZES])
     for name in ("tray-light-taskbar", "tray-dark-taskbar"):
         svg = (BRAND / f"{name}.svg").read_text(encoding="utf-8")
         write_ico(BRAND / f"{name}.ico", [(size, render(svg, size)) for size in TRAY_SIZES])

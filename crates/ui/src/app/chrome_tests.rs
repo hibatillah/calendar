@@ -48,14 +48,24 @@ fn there_is_no_rail_and_mail_cannot_be_opened_from_the_window(context: &mut Test
         app.focus.focus(window, context);
     });
     draw(&app, context, 1050.0, 680.0);
+    // The footer has only the help button; Settings (Ctrl+,) is the first item of its menu.
     let more = context.debug_bounds("calendar-help").expect("Help");
+    assert!(context.debug_bounds("sidebar-settings").is_none());
+    assert!(context.debug_bounds("account-avatar").is_none());
     context.simulate_click(more.center(), Modifiers::default());
     draw(&app, context, 1050.0, 680.0);
     let settings = context
         .debug_bounds("help-settings")
         .expect("Settings item");
+    let commands = context
+        .debug_bounds("help-command-bar")
+        .expect("Command bar item");
+    assert!(settings.top() < commands.top());
+    assert!(context.debug_bounds("help-shortcuts").is_some());
     context.simulate_click(settings.center(), Modifiers::default());
-    app.read_with(context, |app, _| assert!(app.settings_open));
+    app.read_with(context, |app, _| {
+        assert!(app.settings_open && !app.help_menu_open)
+    });
 }
 
 #[gpui::test]
@@ -79,7 +89,7 @@ fn the_tray_flyout_has_no_shortcuts(context: &mut TestAppContext) {
     context.simulate_keystrokes("n");
     app.read_with(context, |app, _| {
         assert_eq!(app.module, Module::Calendar);
-        assert!(app.selected.is_none() && app.editor.is_none());
+        assert!(app.selected.is_none() && app.sheet.is_none());
     });
 }
 
@@ -438,7 +448,7 @@ fn the_tray_menu_requests_open_a_fresh_event_or_message(context: &mut TestAppCon
     });
     app.read_with(context, |app, _| {
         assert_eq!(app.module, Module::Calendar);
-        assert!(app.editor.is_some());
+        assert!(app.sheet.is_some());
     });
 }
 
@@ -551,13 +561,13 @@ fn a_draft_request_and_setup_wait_for_the_first_real_snapshot(context: &mut Test
         )
     });
     app.read_with(context, |app, _| {
-        assert!(app.editor.is_none(), "no calendar to write to yet");
+        assert!(app.sheet.is_none(), "no calendar to write to yet");
     });
     app.update_in(context, |app, window, context| {
         load_demo(app, crate::demo::Variant::Healthy);
         app.settle_startup(window, context);
     });
-    app.read_with(context, |app, _| assert!(app.editor.is_some()));
+    app.read_with(context, |app, _| assert!(app.sheet.is_some()));
 
     // Someone set up already is not shown setup from the empty start value.
     let (app, context) = context.add_window_view(new_app);
@@ -591,7 +601,7 @@ fn a_draft_request_and_setup_wait_for_the_first_real_snapshot(context: &mut Test
         app.settle_startup(window, context);
     });
     app.read_with(context, |app, _| {
-        assert!(app.setup && app.editor.is_none() && app.settings_open)
+        assert!(app.setup && app.sheet.is_none() && app.settings_open)
     });
 }
 
@@ -703,11 +713,11 @@ fn settings_over_an_editor_or_compose_keeps_its_shortcuts(context: &mut TestAppC
         app.demo = true;
         load_demo(app, crate::demo::Variant::Healthy);
         app.new_event(window, context);
-        assert!(app.editor.is_some() && app.modal_open());
+        assert!(app.sheet.is_some() && app.modal_open());
         app.open_settings("general", window, context);
         assert!(!app.modal_open(), "the page is above the editor");
         app.leave_settings(window, context);
-        app.close_editor();
+        app.close_sheet();
         app.open_settings("general", window, context);
         app.focus.focus(window, context);
     });

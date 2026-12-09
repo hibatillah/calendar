@@ -5,13 +5,11 @@ use super::calendar_page::COLUMN_HEADER_HEIGHT;
 use super::navigation::in_focus_month;
 use super::zones::{ZONE_COLUMN, shifted_hour_label};
 use super::*;
-use crate::theme::{
-    HEADER_HEIGHT, RADIUS_EVENT, RADIUS_SM, RADIUS_XS, TITLE_ROW_HEIGHT, event_fill,
-};
+use crate::theme::{HEADER_HEIGHT, RADIUS_EVENT, RADIUS_SM, RADIUS_XS, event_fill};
 use chrono::{DateTime, NaiveTime};
 
 /// Space between an event block and its column edges and between side-by-side events.
-const EVENT_INSET: f32 = 4.0;
+pub(super) const EVENT_INSET: f32 = 4.0;
 const EVENT_GAP: f32 = 2.0;
 /// Events at or under this height (30 minutes) show title and time on one line.
 const ONE_LINE_HEIGHT: f32 = 30.0;
@@ -277,6 +275,8 @@ impl Shell {
                 .selected
                 .as_ref()
                 .is_some_and(|open| open.event_id == event.event_id);
+            // The block of a new event that is not saved yet: a soft tint, no bar, no outline.
+            let draft = selected && self.sheet.as_ref().is_some_and(|sheet| sheet.create);
             let time = if saving {
                 "Saving…".to_owned()
             } else {
@@ -302,13 +302,16 @@ impl Shell {
                     .h(px(height))
                     .rounded(px(RADIUS_EVENT))
                     .overflow_hidden()
-                    .when(selected || multi, |block| {
-                        block.border_2().border_color(rgb(palette.primary))
-                    })
                     .when(dragged, |block| {
                         block.shadow(crate::widgets::raised_shadow())
                     })
-                    .bg(rgb(event_fill(event.color)))
+                    .bg(rgb(if draft {
+                        crate::theme::event_fill_draft(event.color)
+                    } else if selected || multi {
+                        crate::theme::event_fill_selected(event.color)
+                    } else {
+                        event_fill(event.color)
+                    }))
                     .cursor_pointer()
                     .when(saving, |element| element.opacity(0.6))
                     .on_mouse_down(
@@ -384,7 +387,7 @@ impl Shell {
                             .top_0()
                             .bottom_0()
                             .w(px(3.0))
-                            .bg(rgb(crate::theme::tone(event.color))),
+                            .when(!draft, |bar| bar.bg(rgb(crate::theme::tone(event.color)))),
                     )
                     // Text is pinned to the top of the block and clipped at the bottom; a
                     // 30-minute event keeps title and time on one line.
@@ -566,7 +569,6 @@ impl Shell {
         let banner = self.banner_rows_height(self.content_width(window));
         let cell_height = (f32::from(window.viewport_size().height)
             - HEADER_HEIGHT
-            - TITLE_ROW_HEIGHT
             - MONTH_WEEKDAY_HEIGHT
             - banner)
             / rows as f32;

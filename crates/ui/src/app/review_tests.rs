@@ -105,30 +105,22 @@ fn the_mini_month_names_the_focused_month_in_the_month_view(context: &mut TestAp
 }
 
 #[gpui::test]
-fn the_scrolled_pill_follows_whether_today_is_in_the_six_rows(context: &mut TestAppContext) {
+fn there_is_no_scrolled_pill_and_t_still_returns_to_today(context: &mut TestAppContext) {
     let (_, app, _, context) = world(context, true);
     app.update(context, |app, context| {
         app.set_view(GridView::Month, context);
-        app.go_today();
-    });
-    draw_1050(&app, context);
-    assert!(
-        context.debug_bounds("jump-to-today").is_none(),
-        "today is among the 42 cells even when the focus month is another"
-    );
-
-    app.update(context, |app, context| {
         app.scroll_weeks(-12.0 * 48.0, context)
     });
     draw_1050(&app, context);
-    assert!(context.debug_bounds("jump-to-today").is_some());
+    assert!(context.debug_bounds("jump-to-today").is_none());
+    let away = app.read_with(context, |app, _| app.date);
 
     context.simulate_keystrokes("t");
     draw_1050(&app, context);
-    assert!(
-        context.debug_bounds("jump-to-today").is_none(),
-        "T clears it"
-    );
+    app.read_with(context, |app, _| {
+        assert_ne!(app.date, away, "T went back to today")
+    });
+    assert!(context.debug_bounds("jump-to-today").is_none());
 }
 
 #[gpui::test]
@@ -142,7 +134,7 @@ fn digits_set_the_days_shown_only_outside_text_fields_and_dialogs(context: &mut 
         context.notify();
     });
     app.update_in(context, |app, window, context| {
-        app.open_editor(event.clone(), false, window, context)
+        app.open_sheet(event.clone(), false, window, context)
     });
     app.read_with(context, |app, _| assert!(!app.day_count_open));
 
@@ -153,7 +145,7 @@ fn digits_set_the_days_shown_only_outside_text_fields_and_dialogs(context: &mut 
 
     // Nor the digits of the command bar.
     app.update_in(context, |app, window, context| {
-        app.editor = None;
+        app.sheet = None;
         app.selected = None;
         app.open_command_bar(window, context);
         app.day_count_open = true;
@@ -201,7 +193,7 @@ fn an_open_editor_survives_a_right_click_or_ctrl_click_and_gives_way_to_a_plain_
         ..event.clone()
     };
     app.update_in(context, |app, window, context| {
-        app.open_editor(event.clone(), false, window, context)
+        app.open_sheet(event.clone(), false, window, context)
     });
 
     app.update(context, |app, context| {
@@ -212,7 +204,7 @@ fn an_open_editor_survives_a_right_click_or_ctrl_click_and_gives_way_to_a_plain_
         assert!(app.event_menu.is_none(), "no menu under a visible form");
         assert!(app.multi_selected.is_empty());
         assert!(
-            app.editor.is_some() && app.selected.is_some(),
+            app.sheet.is_some() && app.selected.is_some(),
             "still visible"
         );
     });
@@ -222,7 +214,12 @@ fn an_open_editor_survives_a_right_click_or_ctrl_click_and_gives_way_to_a_plain_
         app.show_details(other.clone(), context)
     });
     app.read_with(context, |app, _| {
-        assert!(app.editor.is_none());
+        assert!(
+            app.sheet
+                .as_ref()
+                .is_none_or(|sheet| sheet.base.event_id == "account/work/two"),
+            "never the form of the first"
+        );
         assert_eq!(
             app.selected.as_ref().map(|event| event.event_id.as_str()),
             Some("account/work/two")
@@ -674,7 +671,7 @@ fn the_days_button_never_covers_the_last_day_header_at_960(context: &mut TestApp
 }
 
 #[gpui::test]
-fn the_pill_the_selection_bar_and_the_notices_stack_without_overlapping_at_960(
+fn the_selection_bar_and_the_notices_stack_without_overlapping_at_960(
     context: &mut TestAppContext,
 ) {
     let (_, app, event, context) = world(context, true);
@@ -687,7 +684,7 @@ fn the_pill_the_selection_bar_and_the_notices_stack_without_overlapping_at_960(
     });
     draw_minimum(&app, context);
 
-    let parts: Vec<_> = ["jump-to-today", "selection-bar", "calendar-notices"]
+    let parts: Vec<_> = ["selection-bar", "calendar-notices"]
         .into_iter()
         .map(|selector| (selector, context.debug_bounds(selector).expect(selector)))
         .collect();
@@ -755,11 +752,11 @@ fn the_command_bar_moves_its_highlight_with_the_arrows_and_enter_runs_it(
     app.read_with(context, |app, _| assert_eq!(app.command_index, 2));
     context.simulate_keystrokes("up");
     app.read_with(context, |app, _| assert_eq!(app.command_index, 1));
-    context.simulate_keystrokes("down");
+    context.simulate_keystrokes("down down down");
     context.simulate_keystrokes("enter");
     app.read_with(context, |app, _| {
         assert!(app.command_bar.is_none());
-        assert_eq!(app.view, GridView::Day, "the third command, Day view, ran");
+        assert_eq!(app.view, GridView::Day, "the fifth command, Day view, ran");
     });
 }
 
@@ -798,4 +795,36 @@ fn a_service_error_such_as_unsaved_preferences_shows_in_the_notices(context: &mu
     });
     draw_1050(&app, context);
     assert!(context.debug_bounds("calendar-notices").is_some());
+}
+
+#[gpui::test]
+fn the_title_sits_in_the_top_bar_and_the_header_buttons_share_one_height(
+    context: &mut TestAppContext,
+) {
+    let (_, app, _event, context) = world(context, true);
+    to_minimum(context);
+    draw_minimum(&app, context);
+    let sidebar = app.read_with(context, |app, _| app.sidebar_width());
+    let title = context.debug_bounds("header-title").expect("the title");
+    // In the 50 px bar, starting at the content column, before the buttons.
+    assert!(f32::from(title.bottom()) <= HEADER_HEIGHT, "{title:?}");
+    assert!(f32::from(title.left()) >= sidebar);
+    let view = context
+        .debug_bounds("view-button")
+        .expect("the view button");
+    let today = context.debug_bounds("today").expect("Today");
+    let group = context.debug_bounds("nav-group").expect("the arrows");
+    assert!(
+        title.right() <= view.left(),
+        "the title truncates before the buttons"
+    );
+    for height in [view.size.height, today.size.height, group.size.height] {
+        assert_eq!(f32::from(height), crate::theme::CONTROL_HEIGHT);
+    }
+    assert_eq!(view.top(), today.top());
+    assert_eq!(today.top(), group.top());
+    // The grid starts right under the day header: no separate title row any more.
+    let grid = app.read_with(context, |app, _| app.scroll.bounds());
+    assert!(f32::from(grid.top()) < HEADER_HEIGHT + 60.0, "{grid:?}");
+    assert!(context.debug_bounds("account-avatar").is_none());
 }

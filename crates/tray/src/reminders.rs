@@ -256,6 +256,7 @@ mod tests {
                 operation_id: None,
                 color_id: None,
                 reminders: None,
+                details: Default::default(),
             },
         }
     }

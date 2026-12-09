@@ -356,17 +356,17 @@ fn retry_after_not_applied_uses_a_new_operation_and_a_new_draft_id(context: &mut
     let (feed, app, _, context) = world(context, true);
     app.update_in(context, |app, window, context| {
         let draft = app.draft(app.date, 600, 60).unwrap();
-        app.open_editor(draft, true, window, context);
+        app.open_sheet(draft, true, window, context);
         assert_eq!(app.events().len(), 2, "the open draft is visible");
     });
-    let title = app.read_with(context, |app, _| app.editor.as_ref().unwrap().title.clone());
+    let title = app.read_with(context, |app, _| app.sheet.as_ref().unwrap().title.clone());
     title.update_in(context, |input, window, context| {
         input.set_value("Lunch", window, context)
     });
 
-    app.update(context, |app, context| app.save_editor(context));
+    app.update(context, |app, context| app.save_sheet(context));
     let (first_operation, first_key) = app.read_with(context, |app, _| {
-        let editor = app.editor.as_ref().unwrap();
+        let editor = app.sheet.as_ref().unwrap();
         assert_eq!(
             editor.in_flight.as_deref(),
             Some(&*app.writes[0].operation_id)
@@ -388,14 +388,14 @@ fn retry_after_not_applied_uses_a_new_operation_and_a_new_draft_id(context: &mut
         result(&first_operation, Err(WriteError::NotApplied)),
     );
     app.read_with(context, |app, _| {
-        let editor = app.editor.as_ref().expect("the draft stays open");
+        let editor = app.sheet.as_ref().expect("the draft stays open");
         assert!(editor.in_flight.is_none());
         assert!(editor.status.as_deref().unwrap().contains("did not apply"));
         assert!(app.writes.is_empty());
         assert_eq!(app.events().len(), 2, "the draft is visible again");
     });
 
-    app.update(context, |app, context| app.save_editor(context));
+    app.update(context, |app, context| app.save_sheet(context));
     app.read_with(context, |app, _| {
         assert_ne!(app.writes[0].operation_id, first_operation);
         assert_ne!(app.writes[0].event_key, first_key);
@@ -477,7 +477,7 @@ fn the_event_menu_opens_on_right_click_and_duplicates_into_an_unsaved_editor(
     context.simulate_keystrokes("ctrl-d");
     app.read_with(context, |app, _| {
         assert!(app.event_menu.is_none());
-        let editor = app.editor.as_ref().expect("the copy opens in the editor");
+        let editor = app.sheet.as_ref().expect("the copy opens in the editor");
         assert!(editor.create);
         assert_ne!(editor.base.event_id, event.event_id);
         assert_eq!(
@@ -751,8 +751,8 @@ fn a_failed_save_shows_the_reason_in_an_error_banner_inside_the_form(context: &m
     let (_feed, app, event, context) = world(context, true);
     app.update_in(context, |app, window, context| {
         app.selected = Some(event.clone());
-        app.open_editor(event.clone(), false, window, context);
-        if let Some(editor) = &mut app.editor {
+        app.open_sheet(event.clone(), false, window, context);
+        if let Some(editor) = &mut app.sheet {
             editor.status = Some("Google did not accept the change.".into());
         }
         context.notify();
@@ -799,13 +799,13 @@ fn the_form_lists_reminders_follows_defaults_until_changed_and_adds_and_removes(
     );
     send(&feed, context, Update::Snapshot(shown));
     app.update_in(context, |app, window, context| {
-        app.open_editor(event.clone(), false, window, context)
+        app.open_sheet(event.clone(), false, window, context)
     });
     draw_1050(&app, context);
     assert!(context.debug_bounds("reminder-30").is_some());
     assert!(context.debug_bounds("reminders-follow-defaults").is_some());
     app.read_with(context, |app, _| {
-        let editor = app.editor.as_ref().unwrap();
+        let editor = app.sheet.as_ref().unwrap();
         // Untouched: nothing is sent, so the event keeps following the calendar.
         assert_eq!(
             app.reminders_to_send(&editor.reminders, &editor.base, false, "account/work"),
@@ -818,7 +818,7 @@ fn the_form_lists_reminders_follows_defaults_until_changed_and_adds_and_removes(
     assert!(context.debug_bounds("reminder-5").is_some());
     assert!(context.debug_bounds("reminders-follow-defaults").is_none());
     app.read_with(context, |app, _| {
-        let editor = app.editor.as_ref().unwrap();
+        let editor = app.sheet.as_ref().unwrap();
         assert_eq!(editor.reminders.own, Some(vec![30, 5]));
         // Switching to its own list keeps the default email reminder.
         let sent = app
@@ -845,7 +845,7 @@ fn the_form_lists_reminders_follows_defaults_until_changed_and_adds_and_removes(
     });
     draw_1050(&app, context);
     app.read_with(context, |app, _| {
-        assert_eq!(app.editor.as_ref().unwrap().reminders.own, Some(Vec::new()));
+        assert_eq!(app.sheet.as_ref().unwrap().reminders.own, Some(Vec::new()));
     });
 }
 
@@ -853,7 +853,7 @@ fn the_form_lists_reminders_follows_defaults_until_changed_and_adds_and_removes(
 fn at_most_five_reminders_and_the_menu_adds_a_preset(context: &mut TestAppContext) {
     let (_feed, app, event, context) = world(context, true);
     app.update_in(context, |app, window, context| {
-        app.open_editor(event.clone(), true, window, context)
+        app.open_sheet(event.clone(), true, window, context)
     });
     draw_1050(&app, context);
     let add = context.debug_bounds("reminder-add").expect("Add reminder");
@@ -868,7 +868,7 @@ fn at_most_five_reminders_and_the_menu_adds_a_preset(context: &mut TestAppContex
         app.add_form_reminder(15, context);
     });
     app.read_with(context, |app, _| {
-        let reminders = &app.editor.as_ref().unwrap().reminders;
+        let reminders = &app.sheet.as_ref().unwrap().reminders;
         assert!(reminders.error.is_some(), "a sixth reminder is refused");
         assert!(reminders.own.as_ref().is_some_and(|own| own.len() <= 5));
     });
@@ -968,4 +968,71 @@ fn several_events_are_selected_with_ctrl_and_duplicated_or_deleted_together(
     });
     context.simulate_keystrokes("escape");
     app.read_with(context, |app, _| assert!(app.multi_selected.is_empty()));
+}
+
+/// The point on the grid at `minute` of the second day column, measured from the live bounds and
+/// scroll position (the same formula the hover highlight uses).
+fn grid_position(app: &Shell, window: &Window, minute: f32) -> Point<Pixels> {
+    let bounds = app.scroll.bounds();
+    let day_width = app.day_width(window);
+    point(
+        bounds.origin.x + px(GUTTER + 1.5 * day_width),
+        bounds.origin.y + app.scroll.offset().y + px(minute * crate::theme::HOUR_HEIGHT / 60.0),
+    )
+}
+
+#[gpui::test]
+fn a_press_lands_in_the_slot_the_hover_highlight_shows(context: &mut TestAppContext) {
+    let (_, app, _, context) = world(context, true);
+    draw_1050(&app, context);
+    // 13:00 to 13:29 is one slot: the top, the middle and the bottom all create 13:00.
+    for minute in [780.0, 790.0, 797.0, 809.9] {
+        app.update_in(context, |app, window, context| {
+            let position = grid_position(app, window, minute);
+            app.update_hover_slot(position, window, context);
+            assert_eq!(app.hover_slot, Some((1, 780)), "{minute}");
+            app.begin_create(position, window, context);
+            let draft = &app.gesture.as_ref().expect("a create gesture").event;
+            let expected = event_at(app, app.date + Duration::days(1), 780);
+            assert_eq!(draft.start, expected.start, "{minute}");
+            app.gesture = None;
+            app.hover_slot = None;
+        });
+    }
+}
+
+#[gpui::test]
+fn dragging_from_13_to_15_creates_13_to_15_also_scrolled_and_with_a_banner(
+    context: &mut TestAppContext,
+) {
+    let (_, app, _, context) = world(context, true);
+    app.update(context, |app, _| {
+        app.store_error = Some("The cache could not be read.".into());
+    });
+    draw_1050(&app, context);
+    for scrolled in [false, true] {
+        if scrolled {
+            app.update(context, |app, _| {
+                app.scroll
+                    .set_offset(point(px(0.0), px(-9.0 * crate::theme::HOUR_HEIGHT)));
+            });
+            draw_1050(&app, context);
+        }
+        app.update_in(context, |app, window, context| {
+            let from = grid_position(app, window, 13.0 * 60.0 + 7.0);
+            // Somewhere in the 14:30 slot, the last one of the drag.
+            let to = grid_position(app, window, 14.0 * 60.0 + 41.0);
+            app.begin_create(from, window, context);
+            app.move_gesture(to, window, context);
+            let preview = app
+                .gesture
+                .as_ref()
+                .and_then(|gesture| gesture.preview.clone())
+                .expect("a preview");
+            let day = app.date + Duration::days(1);
+            assert_eq!(preview.start, event_at(app, day, 780).start, "{scrolled}");
+            assert_eq!(preview.end, event_at(app, day, 900).start, "{scrolled}");
+            app.gesture = None;
+        });
+    }
 }

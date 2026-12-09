@@ -2,9 +2,7 @@
 
 use super::preferences::WorkingDay;
 use super::*;
-use crate::widgets::{
-    field_shell, icon, muted_text, primary_button, setting_group, setting_row, switch,
-};
+use crate::widgets::{field_shell, icon, primary_button, setting_group, setting_row, switch};
 use gpui_kit::component::input::{Input, InputState};
 
 /// Display name and element identifier of each weekday, indexed by days from Monday.
@@ -201,7 +199,9 @@ impl Shell {
                 )],
             ))
             .child(setting_group("Weekly schedule", None, rows))
-            .child(muted_text(
+            .child(crate::widgets::settings_alert(
+                "working-hours-alert",
+                "Weekly schedule",
                 "The same schedule repeats every week. It only marks the calendar; it does not affect notifications or invitations.",
             ))
             .when_some(form.status.clone(), |element, status| {

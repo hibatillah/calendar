@@ -34,19 +34,12 @@ fn the_days_popover_opens_from_the_header_row_and_clamps_each_view(context: &mut
 
     // A digit sets the count; a request outside 2 to 14 is clamped and says so.
     context.simulate_keystrokes("3");
-    app.read_with(context, |app, _| {
-        assert_eq!(app.week_days, 3);
-        assert!(!app.day_count_limited);
-    });
+    app.read_with(context, |app, _| assert_eq!(app.week_days, 3));
     context.simulate_keystrokes("9");
-    app.read_with(context, |app, _| {
-        assert_eq!(app.week_days, 9);
-        assert!(!app.day_count_limited);
-    });
+    app.read_with(context, |app, _| assert_eq!(app.week_days, 9));
     app.update(context, |app, context| app.set_day_count(20, context));
     app.read_with(context, |app, _| {
         assert_eq!(app.week_days, 14);
-        assert!(app.day_count_limited);
     });
     // Fourteen columns at 960 px keep their minimum width and scroll sideways.
     app.read_with(context, |app, _| {
@@ -61,7 +54,7 @@ fn the_days_popover_opens_from_the_header_row_and_clamps_each_view(context: &mut
         app.set_view(GridView::Day, context);
         assert_eq!(app.visible_days(), 1);
         app.set_day_count(9, context);
-        assert_eq!((app.day_view_days, app.day_count_limited), (5, true));
+        assert_eq!(app.day_view_days, 5);
         app.set_day_count(0, context);
         assert_eq!(app.day_view_days, 1);
         app.set_view(GridView::Week, context);
@@ -228,7 +221,7 @@ fn a_command_runs_from_the_bar_and_closes_it(context: &mut TestAppContext) {
     draw(&app, context);
     // Rows have element ids, not selectors: run the command the way a row's click does.
     app.update_in(context, |app, window, context| {
-        let command = super::overlays::matching_commands("month")[0];
+        let command = app.matching_commands("month").remove(0);
         app.run_command(command, window, context);
     });
     app.read_with(context, |app, _| {
@@ -322,7 +315,7 @@ fn connected_snapshot(covered: bool) -> Snapshot {
 }
 
 #[gpui::test]
-fn the_first_sync_shows_an_info_banner_and_an_empty_week_says_what_to_do(
+fn the_first_sync_shows_an_info_banner_and_an_empty_week_shows_no_hint(
     context: &mut TestAppContext,
 ) {
     context.update(gpui_kit::init);
@@ -334,10 +327,6 @@ fn the_first_sync_shows_an_info_banner_and_an_empty_week_says_what_to_do(
     });
     draw(&app, context);
     assert!(context.debug_bounds("first-sync-banner").is_some());
-    assert!(
-        context.debug_bounds("empty-week").is_none(),
-        "no empty-week hint while the first download runs"
-    );
 
     app.update(context, |app, context| {
         app.snapshot = Arc::new(connected_snapshot(true));
@@ -346,18 +335,9 @@ fn the_first_sync_shows_an_info_banner_and_an_empty_week_says_what_to_do(
     });
     draw(&app, context);
     assert!(context.debug_bounds("first-sync-banner").is_none());
-    assert!(context.debug_bounds("empty-week").is_some());
-
-    // An event in the shown week removes the hint; month view never shows it.
-    app.update(context, |app, context| {
-        let event = super::tests::event_at(app, app.date, 540);
-        let mut snapshot = connected_snapshot(true);
-        snapshot.events = vec![event];
-        app.snapshot = Arc::new(snapshot);
-        context.notify();
-    });
-    draw(&app, context);
+    // An empty week shows the plain grid: no "Nothing scheduled" card with a New event button.
     assert!(context.debug_bounds("empty-week").is_none());
+    assert!(context.debug_bounds("empty-new-event").is_none());
 }
 
 #[gpui::test]
@@ -447,4 +427,149 @@ fn offline_shows_a_banner_with_the_saved_time_and_retry(context: &mut TestAppCon
     });
     draw(&app, context);
     assert!(context.debug_bounds("offline-banner").is_none());
+}
+
+#[gpui::test]
+fn the_days_popover_is_a_compact_stepper_with_a_typed_number(context: &mut TestAppContext) {
+    context.update(gpui_kit::init);
+    let (app, context) = context.add_window_view(new_app);
+    app.update(context, |app, _| app.demo = true);
+    draw(&app, context);
+    let button = context.debug_bounds("day-count-button").unwrap();
+    context.simulate_click(button.center(), Modifiers::default());
+    draw(&app, context);
+    draw(&app, context);
+
+    // No paragraph under the stepper; the three parts sit a few pixels apart.
+    let value = context.debug_bounds("day-count-value").expect("the number");
+    let card = context.debug_bounds("day-count-popover").expect("the card");
+    assert!(f32::from(card.size.height) <= 40.0, "{card:?}");
+    assert!(f32::from(card.size.width) <= 120.0, "{card:?}");
+    assert!(f32::from(value.size.width) <= 40.0);
+
+    // At the lower limit the minus does nothing; the plus steps.
+    app.update(context, |app, context| app.set_day_count(2, context));
+    draw(&app, context);
+    let minus = context.debug_bounds("day-count-minus").unwrap();
+    context.simulate_click(minus.center(), Modifiers::default());
+    app.read_with(context, |app, _| assert_eq!(app.week_days, 2));
+    let plus = context.debug_bounds("day-count-plus").unwrap();
+    context.simulate_click(plus.center(), Modifiers::default());
+    app.read_with(context, |app, _| assert_eq!(app.week_days, 3));
+
+    // Typing a number and pressing Enter applies it, clamped to 2 to 14.
+    let input = app.read_with(context, |app, _| {
+        app.day_count_input.clone().expect("the input")
+    });
+    app.update_in(context, |_, window, context| {
+        input.update(context, |state, context| {
+            state.set_value("40", window, context);
+        });
+        input.focus_handle(context).focus(window, context);
+    });
+    context.simulate_keystrokes("enter");
+    app.read_with(context, |app, _| assert_eq!(app.week_days, 14));
+    // Arrow keys step while the field has the focus; Escape closes the card.
+    context.simulate_keystrokes("down");
+    app.read_with(context, |app, _| assert_eq!(app.week_days, 13));
+    context.simulate_keystrokes("escape");
+    app.read_with(context, |app, _| assert!(!app.day_count_open));
+}
+
+#[gpui::test]
+fn every_command_of_the_bar_runs_and_the_bar_lists_calendars_and_a_typed_date(
+    context: &mut TestAppContext,
+) {
+    let (_feed, app, _event, context) = super::write_tests::world(context, true);
+    app.update(context, |app, _| app.demo = true);
+    draw(&app, context);
+
+    let (ids, has_calendar_commands) = app.read_with(context, |app, _| {
+        let commands = app.commands("");
+        (
+            commands.iter().map(|c| c.id.clone()).collect::<Vec<_>>(),
+            commands
+                .iter()
+                .any(|c| c.id.starts_with("calendar-toggle-"))
+                && commands.iter().any(|c| c.id.starts_with("calendar-panel-")),
+        )
+    });
+    assert!(
+        has_calendar_commands,
+        "one show/hide and one panel command per calendar"
+    );
+    for required in [
+        "go-today",
+        "go-previous",
+        "go-next",
+        "new-event",
+        "view-day",
+        "view-week",
+        "view-month",
+        "days-shown",
+        "toggle-sidebar",
+        "add-time-zone",
+        "add-account",
+        "shortcuts",
+        "settings",
+        "settings-general",
+        "settings-notifications",
+        "settings-tray",
+        "settings-calendar-view",
+        "settings-working-hours",
+        "theme-dark",
+        "theme-light",
+        "theme-system",
+        "clock-12",
+        "clock-24",
+        "week-monday",
+        "week-sunday",
+    ] {
+        assert!(ids.iter().any(|id| id == required), "missing {required}");
+    }
+    let mut unique = ids.clone();
+    unique.sort_unstable();
+    unique.dedup();
+    assert_eq!(unique.len(), ids.len(), "ids are unique");
+
+    for id in &ids {
+        app.update_in(context, |app, window, context| {
+            let command = app
+                .commands("")
+                .into_iter()
+                .find(|command| &command.id == id)
+                .expect("command");
+            app.settings_open = false;
+            app.reset_overlays();
+            app.run_command(command, window, context);
+            assert!(app.command_bar.is_none(), "{id} closes the bar");
+        });
+        draw(&app, context);
+    }
+
+    // Effects of a few of them.
+    app.update_in(context, |app, window, context| {
+        for (query, check) in [("view-day", 0), ("clock-24", 1), ("toggle-sidebar", 2)] {
+            let before_sidebar = app.sidebar_hidden;
+            let command = app
+                .commands("")
+                .into_iter()
+                .find(|command| command.id == query)
+                .unwrap();
+            app.run_command(command, window, context);
+            match check {
+                0 => assert_eq!(app.view, GridView::Day),
+                1 => assert_eq!(
+                    app.preferences.clock,
+                    super::preferences::ClockFormat::Hours24
+                ),
+                _ => assert_ne!(app.sidebar_hidden, before_sidebar),
+            }
+        }
+        // A typed date adds a "Go to" command that moves the view there.
+        let matches = app.matching_commands("2026-12-24");
+        assert_eq!(matches[0].id, "go-to-date");
+        app.run_command(matches[0].clone(), window, context);
+        assert!(app.date_visible(NaiveDate::from_ymd_opt(2026, 12, 24).unwrap()));
+    });
 }

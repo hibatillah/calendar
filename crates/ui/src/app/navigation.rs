@@ -17,15 +17,12 @@ pub(super) fn day_count_limits(view: GridView) -> Option<(i64, i64)> {
     }
 }
 
-/// `requested` days moved inside the limits of `view`, and whether it had to move.
-pub(super) fn clamp_day_count(view: GridView, requested: i64) -> (i64, bool) {
+/// `requested` days moved inside the limits of `view` (silently: the buttons are drawn off at
+/// the limits).
+pub(super) fn clamp_day_count(view: GridView, requested: i64) -> i64 {
     match day_count_limits(view) {
-        Some((least, most)) => {
-            let clamped = requested.clamp(least, most);
-
-            (clamped, clamped != requested)
-        }
-        None => (requested, false),
+        Some((least, most)) => requested.clamp(least, most),
+        None => requested,
     }
 }
 
@@ -80,16 +77,14 @@ impl Shell {
         }
     }
 
-    /// Sets how many days the current view shows, inside its limits. The popover shows the limit
-    /// when the request had to move.
+    /// Sets how many days the current view shows, inside its limits.
     pub(super) fn set_day_count(&mut self, requested: i64, context: &mut Context<Self>) {
-        let (count, limited) = clamp_day_count(self.view, requested);
+        let count = clamp_day_count(self.view, requested);
         match self.view {
             GridView::Day => self.day_view_days = count,
             GridView::Week => self.week_days = count,
             GridView::Month => return,
         }
-        self.day_count_limited = limited;
         self.horizontal_fraction = 0.0;
         tracing::info!(action = "day_count_changed", count, view = ?self.view);
         context.notify();
@@ -425,7 +420,7 @@ impl Shell {
                 .cloned();
             if let Some(event) = event {
                 if launch.calendar_edit {
-                    self.open_editor(event, false, window, context);
+                    self.open_sheet(event, false, window, context);
                 } else if launch.calendar_menu {
                     self.open_event_menu(event, point(px(520.0), px(220.0)), context);
                 } else if launch.calendar_event {
@@ -468,15 +463,15 @@ mod tests {
 
     #[test]
     fn the_week_view_shows_two_to_fourteen_days_and_the_day_view_one_to_five() {
-        assert_eq!(clamp_day_count(GridView::Week, 4), (4, false));
-        assert_eq!(clamp_day_count(GridView::Week, 1), (2, true));
-        assert_eq!(clamp_day_count(GridView::Week, 8), (8, false));
-        assert_eq!(clamp_day_count(GridView::Week, 15), (14, true));
-        assert_eq!(clamp_day_count(GridView::Day, 0), (1, true));
-        assert_eq!(clamp_day_count(GridView::Day, 5), (5, false));
-        assert_eq!(clamp_day_count(GridView::Day, 6), (5, true));
+        assert_eq!(clamp_day_count(GridView::Week, 4), 4);
+        assert_eq!(clamp_day_count(GridView::Week, 1), 2);
+        assert_eq!(clamp_day_count(GridView::Week, 8), 8);
+        assert_eq!(clamp_day_count(GridView::Week, 15), 14);
+        assert_eq!(clamp_day_count(GridView::Day, 0), 1);
+        assert_eq!(clamp_day_count(GridView::Day, 5), 5);
+        assert_eq!(clamp_day_count(GridView::Day, 6), 5);
         // The month view has no day count to limit.
-        assert_eq!(clamp_day_count(GridView::Month, 40), (40, false));
+        assert_eq!(clamp_day_count(GridView::Month, 40), 40);
     }
 
     #[test]

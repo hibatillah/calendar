@@ -1352,6 +1352,11 @@ impl Shell {
             return self.dismiss_floating(window, context);
         }
 
+        if self.picker_open() {
+            self.close_picker(context);
+            return;
+        }
+
         let mail = self.module == Module::Mail;
         if self.settings_open {
             self.leave_settings(window, context);
@@ -1364,8 +1369,8 @@ impl Shell {
         } else if !self.multi_selected.is_empty() {
             // After every dialog and menu above.
             self.multi_selected.clear();
-        } else if self.selected.is_some() || self.editor.is_some() {
-            self.close_editor();
+        } else if self.selected.is_some() || self.sheet.is_some() {
+            self.close_sheet();
         } else if mail && self.mail.more_open {
             self.mail.more_open = false;
         } else if mail && !self.mail_query(context).is_empty() {

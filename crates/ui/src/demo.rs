@@ -714,6 +714,64 @@ pub fn body(summary: &MessageSummary) -> MessageBody {
     }
 }
 
+/// Events around `now` for the tray flyout in the demo: one running, one next (with a location),
+/// later ones today, an all-day event, and some tomorrow.
+pub fn flyout_events(now: DateTime<Utc>) -> Vec<CalendarEvent> {
+    let make = |title: &str, start: DateTime<Utc>, minutes: i64, all_day: bool, location: &str| {
+        let work = WORK_TITLES.contains(&title);
+        let (account_id, color_index) = if work { (WORK, 2) } else { (PERSONAL, 0) };
+        CalendarEvent {
+            event_id: format!("{account_id}/main/flyout-{title}"),
+            calendar_id: format!("{account_id}/main"),
+            title: title.into(),
+            start,
+            end: start + Duration::minutes(minutes),
+            timezone: ZONE.name().into(),
+            all_day,
+            description: String::new(),
+            location: location.into(),
+            color: brief_model::account_color(color_index),
+            revision: 0,
+            read_only: false,
+        }
+    };
+    let today = now.with_timezone(&ZONE).date_naive();
+    let midnight = |days: i64| resolve_local(today + Duration::days(days), 0, ZONE).unwrap();
+    vec![
+        make("Company offsite", midnight(0), 24 * 60, true, ""),
+        make("Design review", now - Duration::minutes(20), 45, false, ""),
+        make(
+            "Planning sync",
+            now + Duration::minutes(25),
+            30,
+            false,
+            "Meeting room 4",
+        ),
+        make(
+            "Lunch with Andi",
+            now + Duration::minutes(180),
+            60,
+            false,
+            "",
+        ),
+        make("Futsal", now + Duration::minutes(420), 90, false, ""),
+        make(
+            "Gym",
+            midnight(1) + Duration::minutes(7 * 60),
+            60,
+            false,
+            "",
+        ),
+        make(
+            "Standup",
+            midnight(1) + Duration::minutes(9 * 60 + 30),
+            15,
+            false,
+            "",
+        ),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

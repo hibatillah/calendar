@@ -6,109 +6,16 @@
 use super::navigation::{WEEK_DAY_LIMITS, day_count_limits};
 use super::*;
 use crate::service::snapshot::split_calendar_key;
-use crate::theme::{CONTROL_HEIGHT, RADIUS_LG, RADIUS_MD, RADIUS_XL, scrim};
-use crate::widgets::{disabled_because, icon, kbd, menu, menu_item, tip};
+use crate::theme::{RADIUS_LG, RADIUS_MD, RADIUS_XL, scrim};
+use crate::widgets::{disabled_because, icon, kbd, menu, menu_item, menu_item_icon, tip};
 use brief_model::EVENT_COLORS;
 use gpui_kit::component::input::InputEvent;
 
 const COMMAND_BAR_WIDTH: f32 = 560.0;
 const COMMAND_ROW_HEIGHT: f32 = 32.0;
 const SHORTCUTS_WIDTH: f32 = 520.0;
-const DAY_COUNT_WIDTH: f32 = 188.0;
+const DAY_COUNT_WIDTH: f32 = 96.0;
 const CALENDAR_MENU_WIDTH: f32 = 264.0;
-
-/// One entry of the command bar.
-pub(super) struct Command {
-    pub(super) id: &'static str,
-    pub(super) label: &'static str,
-    /// The shortcut shown at the right, when it has one.
-    pub(super) keys: Option<&'static str>,
-    pub(super) run: fn(&mut Shell, &mut Window, &mut Context<Shell>),
-}
-
-pub(super) static COMMANDS: [Command; 8] = [
-    Command {
-        id: "go-today",
-        label: "Go to today",
-        keys: Some("T"),
-        run: |app, _, context| {
-            app.go_today();
-            context.notify();
-        },
-    },
-    Command {
-        id: "new-event",
-        label: "New event",
-        keys: Some("N"),
-        run: |app, window, context| app.new_event(window, context),
-    },
-    Command {
-        id: "view-day",
-        label: "Switch to Day view",
-        keys: Some("D"),
-        run: |app, _, context| app.set_view(GridView::Day, context),
-    },
-    Command {
-        id: "view-week",
-        label: "Switch to Week view",
-        keys: Some("W"),
-        run: |app, _, context| app.set_view(GridView::Week, context),
-    },
-    Command {
-        id: "view-month",
-        label: "Switch to Month view",
-        keys: Some("M"),
-        run: |app, _, context| app.set_view(GridView::Month, context),
-    },
-    Command {
-        id: "days-shown",
-        label: "Change days shown",
-        keys: None,
-        run: |app, _, context| {
-            if day_count_limits(app.view).is_some() {
-                app.day_count_open = true;
-                context.notify();
-            }
-        },
-    },
-    Command {
-        id: "shortcuts",
-        label: "Keyboard shortcuts",
-        keys: Some("?"),
-        run: |app, _, context| {
-            app.shortcuts_open = true;
-            context.notify();
-        },
-    },
-    Command {
-        id: "settings",
-        label: "Open settings",
-        keys: Some("Ctrl ,"),
-        run: |app, window, context| app.show_settings(window, context),
-    },
-];
-
-/// The commands whose name contains every word of `query`, in list order; all of them for an
-/// empty query.
-pub(super) fn matching_commands(query: &str) -> Vec<&'static Command> {
-    let query = query.trim().to_lowercase();
-
-    COMMANDS
-        .iter()
-        .filter(|command| {
-            let label = command.label.to_lowercase();
-            query.split_whitespace().all(|word| label.contains(word))
-        })
-        .collect()
-}
-
-/// The hint under the days-shown field: the limit of the view, in the words of the view.
-pub(super) fn day_count_hint(view: GridView) -> Option<String> {
-    let (least, most) = day_count_limits(view)?;
-    let name = if view == GridView::Day { "Day" } else { "Week" };
-
-    Some(format!("{name} view shows {least} to {most} days."))
-}
 
 /// Shortcuts by group, as the dialog lists them.
 const SHORTCUT_GROUPS: [(&str, &[(&str, &str)]); 3] = [
@@ -156,7 +63,6 @@ impl Shell {
     /// Closes the layers anchored to the day header row.
     pub(super) fn close_zone_and_days(&mut self) {
         self.day_count_open = false;
-        self.day_count_limited = false;
         self.zone_menu = None;
     }
 
@@ -178,7 +84,6 @@ impl Shell {
 
     pub(super) fn close_calendar_layers(&mut self) {
         self.day_count_open = false;
-        self.day_count_limited = false;
         self.zone_menu = None;
         self.help_menu_open = false;
         self.view_menu_open = false;
@@ -246,34 +151,23 @@ impl Shell {
 
     fn run_selected_command(&mut self, window: &mut Window, context: &mut Context<Self>) {
         let query = self.command_query(context);
-        let matches = matching_commands(&query);
+        let matches = self.matching_commands(&query);
         if let Some(command) = matches.get(self.command_index.min(matches.len().saturating_sub(1)))
         {
-            self.run_command(command, window, context);
+            self.run_command(command.clone(), window, context);
         }
     }
 
     /// Up and down move the highlight in the command list, stopping at its ends.
     pub(super) fn move_command_selection(&mut self, down: bool, context: &mut Context<Self>) {
         let query = self.command_query(context);
-        let last = matching_commands(&query).len().saturating_sub(1);
+        let last = self.matching_commands(&query).len().saturating_sub(1);
         self.command_index = if down {
             (self.command_index + 1).min(last)
         } else {
             self.command_index.saturating_sub(1)
         };
         context.notify();
-    }
-
-    pub(super) fn run_command(
-        &mut self,
-        command: &'static Command,
-        window: &mut Window,
-        context: &mut Context<Self>,
-    ) {
-        self.close_command_bar(window, context);
-        tracing::info!(action = "command_run", command = command.id);
-        (command.run)(self, window, context);
     }
 
     /// Keys of the open days-shown popover: digits set the count, the arrows step it. True when
@@ -348,14 +242,77 @@ impl Shell {
             .child(icon("icons/minus.svg", 10.0, palette.muted))
             .on_click(context.listener(|app, _, _, context| {
                 app.day_count_open = !app.day_count_open;
-                app.day_count_limited = false;
                 app.zone_menu = None;
                 app.help_menu_open = false;
                 context.notify();
             }))
     }
 
-    /// The floating card of the days-shown field: a stepper and the limit of the view.
+    /// The days-shown input of the open popover, kept in step with the count: made while the
+    /// popover is open, dropped when it closes. Its text follows the count unless it is being
+    /// typed in.
+    pub(super) fn sync_day_count_input(
+        &mut self,
+        window: &mut Window,
+        context: &mut Context<Self>,
+    ) {
+        if !self.day_count_open {
+            self.day_count_input = None;
+            return;
+        }
+        let count = self.visible_days().to_string();
+        match self.day_count_input.clone() {
+            None => {
+                let input = context.new(|context| {
+                    let mut state = InputState::new(window, context).placeholder("Days");
+                    state.set_value(count, window, context);
+                    state
+                });
+                context
+                    .subscribe_in(
+                        &input,
+                        window,
+                        |app, _, event: &InputEvent, window, context| {
+                            if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                                app.apply_typed_day_count(window, context);
+                            }
+                        },
+                    )
+                    .detach();
+                self.day_count_input = Some(input);
+            }
+            Some(input) => {
+                let typing = input.focus_handle(context).is_focused(window);
+                if !typing && input.read(context).value() != count.as_str() {
+                    input.update(context, |state, context| {
+                        state.set_value(count, window, context)
+                    });
+                }
+            }
+        }
+    }
+
+    /// Enter or leaving the field applies what was typed, clamped to the view's limits.
+    fn apply_typed_day_count(&mut self, window: &mut Window, context: &mut Context<Self>) {
+        let Some(input) = self.day_count_input.clone() else {
+            return;
+        };
+        if !self.day_count_open {
+            return;
+        }
+        let typed = input.read(context).value().trim().parse::<i64>();
+        if let Ok(requested) = typed {
+            self.set_day_count(requested, context);
+        }
+        let count = self.visible_days().to_string();
+        input.update(context, |state, context| {
+            state.set_value(count, window, context)
+        });
+    }
+
+    /// The floating card of the days-shown field: a compact "- n +" with the number as a real
+    /// input (Enter or leaving it applies, the arrows step, Esc closes). The buttons are drawn off
+    /// at the limits, and their tooltip names the limit.
     pub(super) fn day_count_popover(
         &self,
         top: f32,
@@ -364,96 +321,99 @@ impl Shell {
         let palette = p();
         let (least, most) = day_count_limits(self.view).unwrap_or(WEEK_DAY_LIMITS);
         let count = self.visible_days();
-        let step = |id: &'static str, path: &'static str, enabled: bool, target: i64| {
-            let button = div()
-                .id(id)
-                .occlude()
-                .on_mouse_down(MouseButton::Left, |_, _, context| {
-                    context.stop_propagation()
-                })
-                .size(px(CONTROL_HEIGHT))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(RADIUS_MD))
-                .child(icon(path, 14.0, palette.muted));
-            if enabled {
-                button
-                    .cursor_pointer()
-                    .hover(|style| style.bg(rgb(palette.hover)))
-                    .on_click(
-                        context
-                            .listener(move |app, _, _, context| app.set_day_count(target, context)),
-                    )
-            } else {
-                button.opacity(0.4).cursor_default()
-            }
-        };
-        let hint = day_count_hint(self.view).unwrap_or_default();
+        let step =
+            |id: &'static str, path: &'static str, limit_text: Option<String>, target: i64| {
+                let button = div()
+                    .id(id)
+                    .debug_selector(move || id.into())
+                    .occlude()
+                    .on_mouse_down(MouseButton::Left, |_, _, context| {
+                        context.stop_propagation()
+                    })
+                    .size(px(24.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(RADIUS_LG))
+                    .child(icon(path, 13.0, palette.muted));
+                match limit_text {
+                    None => button
+                        .cursor_pointer()
+                        .hover(|style| style.bg(rgb(palette.hover)))
+                        .on_click(context.listener(move |app, _, window, context| {
+                            app.set_day_count(target, context);
+                            app.sync_day_count_input(window, context);
+                        })),
+                    Some(limit_text) => tip(button.opacity(0.4).cursor_default(), limit_text),
+                }
+            };
+        let minus_limit = (count <= least).then(|| format!("At least {least} days"));
+        let plus_limit = (count >= most).then(|| format!("At most {most} days"));
 
         menu()
             .id("day-count-popover")
+            .debug_selector(|| "day-count-popover".into())
             .absolute()
             .top(px(top))
             .right(px(8.0))
             .w(px(DAY_COUNT_WIDTH))
-            .p(px(10.0))
-            .gap(px(8.0))
+            .p(px(4.0))
             .rounded(px(RADIUS_XL))
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, context| {
                 context.stop_propagation()
             })
-            .child(
-                div()
-                    .text_size(px(12.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .child("Days shown"),
+            .capture_key_down(
+                context.listener(|app, event: &KeyDownEvent, window, context| {
+                    let current = app.visible_days();
+                    match event.keystroke.key.as_str() {
+                        "up" => app.set_day_count(current + 1, context),
+                        "down" => app.set_day_count(current - 1, context),
+                        "escape" => return app.dismiss_floating(window, context),
+                        _ => return,
+                    }
+                    app.sync_day_count_input(window, context);
+                    context.stop_propagation();
+                }),
             )
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .justify_between()
+                    .justify_center()
+                    .gap(px(4.0))
                     .child(step(
                         "day-count-minus",
                         "icons/minus.svg",
-                        count > least,
+                        minus_limit,
                         count - 1,
                     ))
                     .child(
-                        div()
-                            .id("day-count-value")
+                        tip(div().id("day-count-value"), "Days shown")
                             .debug_selector(|| "day-count-value".into())
-                            .h(px(CONTROL_HEIGHT))
-                            .w(px(64.0))
+                            .h(px(28.0))
+                            .w(px(34.0))
+                            .flex_shrink_0()
                             .flex()
                             .items_center()
                             .justify_center()
                             .rounded(px(RADIUS_LG))
-                            .bg(rgb(palette.surface))
                             .border_1()
                             .border_color(rgb(palette.border))
-                            .text_size(px(14.0))
+                            .text_size(px(13.0))
                             .font_weight(FontWeight::MEDIUM)
-                            .child(count.to_string()),
+                            .children(
+                                self.day_count_input
+                                    .as_ref()
+                                    .map(|input| Input::new(input).appearance(false).px(px(0.0))),
+                            ),
                     )
                     .child(step(
                         "day-count-plus",
                         "icons/plus.svg",
-                        count < most,
+                        plus_limit,
                         count + 1,
                     )),
-            )
-            .child(
-                div()
-                    .text_size(px(11.0))
-                    .text_color(rgb(if self.day_count_limited {
-                        palette.foreground
-                    } else {
-                        palette.muted
-                    }))
-                    .child(hint),
             )
     }
 
@@ -462,7 +422,7 @@ impl Shell {
         menu()
             .id("help-menu")
             .absolute()
-            .left(px(12.0))
+            .left(px(42.0))
             .bottom(px(44.0))
             .w(px(224.0))
             .occlude()
@@ -470,28 +430,28 @@ impl Shell {
                 context.stop_propagation()
             })
             .child(
-                menu_item("help-command-bar", "Command bar", None, Some("Ctrl K")).on_click(
-                    context.listener(|app, _, window, context| {
-                        app.help_menu_open = false;
-                        app.open_command_bar(window, context);
-                    }),
-                ),
-            )
-            .child(
-                menu_item("help-shortcuts", "Keyboard shortcuts", None, Some("?")).on_click(
-                    context.listener(|app, _, _, context| {
-                        app.help_menu_open = false;
-                        app.shortcuts_open = true;
-                        context.notify();
-                    }),
-                ),
-            )
-            .child(
                 menu_item("help-settings", "Settings", None, Some("Ctrl ,"))
                     .debug_selector(|| "help-settings".into())
                     .on_click(context.listener(|app, _, window, context| {
                         app.help_menu_open = false;
                         app.show_settings(window, context);
+                    })),
+            )
+            .child(
+                menu_item("help-command-bar", "Command bar", None, Some("Ctrl K"))
+                    .debug_selector(|| "help-command-bar".into())
+                    .on_click(context.listener(|app, _, window, context| {
+                        app.help_menu_open = false;
+                        app.open_command_bar(window, context);
+                    })),
+            )
+            .child(
+                menu_item("help-shortcuts", "Keyboard shortcuts", None, Some("?"))
+                    .debug_selector(|| "help-shortcuts".into())
+                    .on_click(context.listener(|app, _, _, context| {
+                        app.help_menu_open = false;
+                        app.shortcuts_open = true;
+                        context.notify();
                     })),
             )
     }
@@ -556,7 +516,7 @@ impl Shell {
         let input = self.command_bar.as_ref()?;
         let palette = p();
         let query = self.command_query(context);
-        let matches = matching_commands(&query);
+        let matches = self.matching_commands(&query);
         let empty = matches.is_empty();
         let selected = self.command_index.min(matches.len().saturating_sub(1));
         let card = menu()
@@ -591,12 +551,19 @@ impl Shell {
                     .flex_col()
                     .overflow_y_scroll()
                     .children(matches.into_iter().enumerate().map(|(index, command)| {
-                        menu_item(command.id, command.label, None, command.keys)
-                            .h(px(COMMAND_ROW_HEIGHT))
-                            .when(index == selected, |row| row.bg(rgb(palette.menu_hover)))
-                            .on_click(context.listener(move |app, _, window, context| {
-                                app.run_command(command, window, context)
-                            }))
+                        menu_item(
+                            SharedString::from(command.id.clone()),
+                            command.label.clone(),
+                            None,
+                            command.keys,
+                        )
+                        .h(px(COMMAND_ROW_HEIGHT))
+                        .when(index == selected, |row| row.bg(rgb(palette.menu_hover)))
+                        .on_click(context.listener(
+                            move |app, _, window, context| {
+                                app.run_command(command.clone(), window, context)
+                            },
+                        ))
                     }))
                     .when(empty, |element| {
                         element.child(
@@ -657,14 +624,9 @@ impl Shell {
                 f32::from(window.viewport_size().height),
             ),
         );
-        let hidden = self.hidden_calendars.contains(key);
-        let (only_key, toggle_key, default_key, tray_key, clear_key) = (
-            key.clone(),
-            key.clone(),
-            key.clone(),
-            key.clone(),
-            key.clone(),
-        );
+        let colors_open = self.calendar_menu_colors;
+        let (only_key, default_key, tray_key, clear_key) =
+            (key.clone(), key.clone(), key.clone(), key.clone());
         let extras = self.snapshot.calendar_extras(key);
         let account = split_calendar_key(key).map(|(account_id, _)| account_id.to_owned());
         let can_edit_colors = account.as_deref().is_some_and(|account_id| {
@@ -726,32 +688,50 @@ impl Shell {
                         .on_mouse_down(MouseButton::Left, |_, _, context| {
                             context.stop_propagation()
                         })
+                        // Colour: the swatch and its name, a chevron; the swatches open below it.
                         .child(
-                            div()
-                                .h(px(30.0))
-                                .px(px(10.0))
-                                .flex()
-                                .items_center()
-                                .gap(px(8.0))
-                                .child(
+                            menu_item_icon(
+                                "calendar-menu-color",
+                                "icons/palette.svg",
+                                "Color",
+                                Some(
                                     div()
-                                        .size(px(10.0))
-                                        .rounded_full()
-                                        .bg(rgb(shown_color.unwrap_or(palette.muted))),
-                                )
-                                .child(div().flex_1().child("Colour"))
-                                .child(
-                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.0))
                                         .text_size(px(12.0))
                                         .text_color(rgb(palette.muted))
-                                        .child(shown_color.map_or("", Shell::colour_name)),
+                                        .child(
+                                            div()
+                                                .size(px(10.0))
+                                                .rounded_full()
+                                                .bg(rgb(shown_color.unwrap_or(palette.muted))),
+                                        )
+                                        .child(shown_color.map_or("", Shell::colour_name))
+                                        .child(crate::widgets::icon(
+                                            if colors_open {
+                                                "icons/chevron-down.svg"
+                                            } else {
+                                                "icons/chevron-right.svg"
+                                            },
+                                            12.0,
+                                            palette.muted,
+                                        ))
+                                        .into_any_element(),
                                 ),
+                            )
+                            .on_click(context.listener(
+                                |app, _, _, context| {
+                                    app.calendar_menu_colors = !app.calendar_menu_colors;
+                                    context.notify();
+                                },
+                            )),
                         )
-                        .when(can_edit_colors, |menu| {
+                        .when(colors_open && can_edit_colors, |menu| {
                             menu.child(
                                 div()
                                     .px(px(10.0))
-                                    .pb(px(4.0))
+                                    .pb(px(6.0))
                                     .flex()
                                     .flex_wrap()
                                     .gap(px(6.0))
@@ -773,57 +753,65 @@ impl Shell {
                                     })),
                             )
                         })
-                        .child(
-                            div()
-                                .px(px(10.0))
-                                .pb(px(4.0))
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .text_size(px(11.0))
-                                .text_color(rgb(palette.muted))
-                                .child(caption)
-                                .when(pending.is_some_and(|pending| pending.unknown), |row| {
-                                    row.child(
-                                        div()
-                                            .id("calendar-color-retry")
-                                            .cursor_pointer()
-                                            .text_color(rgb(palette.foreground))
-                                            .child("Retry")
-                                            .on_click(context.listener(
-                                                move |app, _, _, context| {
-                                                    app.retry_calendar_color(&retry_key, context)
-                                                },
-                                            )),
-                                    )
-                                })
-                                .when(!can_edit_colors, |row| {
-                                    row.child(
-                                        div()
-                                            .id("calendar-color-reconnect")
-                                            .cursor_pointer()
-                                            .text_color(rgb(palette.foreground))
-                                            .child("Reconnect")
-                                            .on_click(context.listener(
-                                                |app, _, window, context| {
-                                                    app.calendar_menu = None;
-                                                    app.open_settings("accounts", window, context)
-                                                },
-                                            )),
-                                    )
-                                }),
-                        )
-                        .child(separator())
+                        .when(colors_open, |menu| {
+                            menu.child(
+                                div()
+                                    .px(px(10.0))
+                                    .pb(px(6.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .text_size(px(11.0))
+                                    .text_color(rgb(palette.muted))
+                                    .child(caption)
+                                    .when(pending.is_some_and(|pending| pending.unknown), |row| {
+                                        row.child(
+                                            div()
+                                                .id("calendar-color-retry")
+                                                .cursor_pointer()
+                                                .text_color(rgb(palette.foreground))
+                                                .child("Retry")
+                                                .on_click(context.listener(
+                                                    move |app, _, _, context| {
+                                                        app.retry_calendar_color(
+                                                            &retry_key, context,
+                                                        )
+                                                    },
+                                                )),
+                                        )
+                                    })
+                                    .when(!can_edit_colors, |row| {
+                                        row.child(
+                                            div()
+                                                .id("calendar-color-reconnect")
+                                                .cursor_pointer()
+                                                .text_color(rgb(palette.foreground))
+                                                .child("Reconnect")
+                                                .on_click(context.listener(
+                                                    |app, _, window, context| {
+                                                        app.calendar_menu = None;
+                                                        app.open_settings(
+                                                            "accounts", window, context,
+                                                        )
+                                                    },
+                                                )),
+                                        )
+                                    }),
+                            )
+                        })
                         .child({
-                            let row = menu_item(
+                            let row = menu_item_icon(
                                 "calendar-menu-default",
+                                "icons/star.svg",
                                 if extras.is_default {
                                     "Default calendar"
                                 } else {
                                     "Make default calendar"
                                 },
-                                Some(extras.is_default),
-                                None,
+                                extras.is_default.then(|| {
+                                    crate::widgets::icon("icons/check.svg", 14.0, palette.muted)
+                                        .into_any_element()
+                                }),
                             );
                             if writable && !extras.is_default {
                                 row.on_click(context.listener(move |app, _, _, context| {
@@ -845,27 +833,15 @@ impl Shell {
                             }
                         })
                         .child(
-                            menu_item("calendar-menu-only", "Show only this calendar", None, None)
-                                .on_click(context.listener(move |app, _, _, context| {
-                                    app.show_only_calendar(&only_key);
-                                    app.calendar_menu = None;
-                                    context.notify();
-                                })),
-                        )
-                        .child(
-                            menu_item(
-                                "calendar-menu-toggle",
-                                if hidden {
-                                    "Show calendar"
-                                } else {
-                                    "Hide calendar"
-                                },
-                                None,
+                            menu_item_icon(
+                                "calendar-menu-only",
+                                "icons/eye.svg",
+                                "Show only this calendar",
                                 None,
                             )
                             .on_click(context.listener(
                                 move |app, _, _, context| {
-                                    app.toggle_calendar_visibility(&toggle_key);
+                                    app.show_only_calendar(&only_key);
                                     app.calendar_menu = None;
                                     context.notify();
                                 },
@@ -873,13 +849,15 @@ impl Shell {
                         )
                         .child(separator())
                         .child(
-                            menu_item(
+                            menu_item_icon(
                                 "calendar-menu-tray",
-                                "Show reminders in the tray",
-                                None,
-                                None,
+                                "icons/bell.svg",
+                                "Show reminders in tray",
+                                Some(
+                                    crate::widgets::switch(extras.show_reminders)
+                                        .into_any_element(),
+                                ),
                             )
-                            .child(crate::widgets::switch(extras.show_reminders))
                             .on_click(context.listener(
                                 move |app, _, _, context| {
                                     app.toggle_calendar_reminders(&tray_key);
@@ -889,19 +867,33 @@ impl Shell {
                         )
                         .child(separator())
                         .child(
-                            menu_item("calendar-menu-open", "Open in Google Calendar", None, None)
-                                .on_click(context.listener(|app, _, _, context| {
+                            menu_item_icon(
+                                "calendar-menu-open",
+                                "icons/calendar.svg",
+                                "Google Calendar settings",
+                                Some(
+                                    crate::widgets::icon(
+                                        "icons/arrow-up-right.svg",
+                                        13.0,
+                                        palette.muted,
+                                    )
+                                    .into_any_element(),
+                                ),
+                            )
+                            .on_click(context.listener(
+                                |app, _, _, context| {
                                     app.calendar_menu = None;
                                     context.open_url("https://calendar.google.com/calendar/");
                                     context.notify();
-                                })),
+                                },
+                            )),
                         )
                         .child(separator())
                         .child(off(
-                            menu_item(
+                            menu_item_icon(
                                 "calendar-menu-remove",
+                                "icons/trash.svg",
                                 "Remove calendar from list",
-                                None,
                                 None,
                             )
                             .text_color(rgb(palette.destructive)),
@@ -989,33 +981,10 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::super::navigation::{DAY_VIEW_DAY_LIMITS, WEEK_DAY_LIMITS};
-    use super::{day_count_hint, matching_commands};
-    use crate::app::GridView;
     use core::prelude::v1::test;
 
     #[test]
-    fn the_command_bar_filters_by_every_word_of_the_query() {
-        assert_eq!(matching_commands("").len(), super::COMMANDS.len());
-        let names: Vec<_> = matching_commands("view week")
-            .iter()
-            .map(|command| command.id)
-            .collect();
-        assert_eq!(names, ["view-week"]);
-        assert!(matching_commands("zzz").is_empty());
-        assert_eq!(matching_commands("  TODAY ")[0].id, "go-today");
-    }
-
-    #[test]
-    fn the_hint_names_the_limits_of_the_view() {
-        assert_eq!(
-            day_count_hint(GridView::Week).as_deref(),
-            Some("Week view shows 2 to 14 days.")
-        );
-        assert_eq!(
-            day_count_hint(GridView::Day).as_deref(),
-            Some("Day view shows 1 to 5 days.")
-        );
-        assert_eq!(day_count_hint(GridView::Month), None);
+    fn the_limits_of_each_view() {
         assert_eq!((WEEK_DAY_LIMITS, DAY_VIEW_DAY_LIMITS), ((2, 14), (1, 5)));
     }
 }

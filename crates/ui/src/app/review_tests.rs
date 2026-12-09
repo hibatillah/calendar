@@ -228,9 +228,7 @@ fn an_open_editor_survives_a_right_click_or_ctrl_click_and_gives_way_to_a_plain_
 }
 
 #[gpui::test]
-fn control_k_obeys_the_guards_of_the_other_shortcuts_and_a_module_switch_resets_overlays(
-    context: &mut TestAppContext,
-) {
+fn control_k_obeys_the_guards_of_the_other_shortcuts(context: &mut TestAppContext) {
     let (_, app, event, context) = world(context, true);
     draw_1050(&app, context);
 
@@ -253,19 +251,6 @@ fn control_k_obeys_the_guards_of_the_other_shortcuts_and_a_module_switch_resets_
     context.simulate_keystrokes("ctrl-k");
     app.read_with(context, |app, _| {
         assert!(app.command_bar.is_none(), "Ctrl+K closes its own bar")
-    });
-
-    app.update(context, |app, context| {
-        app.shortcuts_open = true;
-        app.delete_confirm = Some(event.clone());
-        app.multi_selected = vec![event.event_id.clone()];
-        app.help_menu_open = true;
-        app.reset_overlays();
-        context.notify();
-    });
-    app.read_with(context, |app, _| {
-        assert!(!app.shortcuts_open && !app.help_menu_open);
-        assert!(app.delete_confirm.is_none() && app.multi_selected.is_empty());
     });
 }
 
@@ -296,7 +281,7 @@ fn two_events_world(
 }
 
 #[gpui::test]
-fn the_multi_selection_ends_with_the_view_the_date_the_module_and_calendar_visibility(
+fn the_multi_selection_ends_with_the_view_the_date_and_calendar_visibility(
     context: &mut TestAppContext,
 ) {
     let (_, app, event, context) = world(context, true);

@@ -12,17 +12,6 @@ fn scope(name: &str) -> String {
     format!("{SCOPE_BASE}{name}")
 }
 
-/// The one Gmail scope Brief asks for: read, label, archive and send; no permanent deletion. It is
-/// a restricted scope, so Google verification applies before public release.
-pub const GMAIL_MODIFY_SCOPE: &str = "https://www.googleapis.com/auth/gmail.modify";
-
-/// Whether a granted-scope string lets Brief use Gmail (`gmail.modify` or the full mail scope).
-pub fn gmail_granted(granted: &str) -> bool {
-    granted
-        .split_whitespace()
-        .any(|entry| entry == GMAIL_MODIFY_SCOPE || entry == "https://mail.google.com/")
-}
-
 /// Whether a granted-scope string lets Brief change calendar list entries (the calendar colour).
 /// Reading the list alone (`calendar.calendarlist.readonly`) does not; Google answers the write
 /// with 403 `insufficientPermissions` until the account reconnects with the wider scope.
@@ -40,6 +29,13 @@ pub(crate) fn sign_in_scope() -> String {
         scope("calendar.calendarlist"),
         scope("calendar.events")
     )
+}
+
+/// Whether a granted-scope string lets userinfo report the profile (name and picture).
+pub fn profile_granted(granted: &str) -> bool {
+    granted
+        .split_whitespace()
+        .any(|entry| entry == "profile" || entry == scope("userinfo.profile"))
 }
 
 /// Calendar discovery, event reading and event writing are granted and tracked separately.
@@ -120,6 +116,12 @@ impl AccessToken {
     pub fn is_fresh(&self) -> bool {
         Instant::now() + EXPIRY_MARGIN < self.expires_at
     }
+
+    /// Whether userinfo can report the profile with this token. True when Google did not say which
+    /// scopes the token has, because then nothing shows that it cannot.
+    pub fn profile_granted(&self) -> bool {
+        self.scope.is_empty() || profile_granted(&self.scope)
+    }
 }
 
 pub struct SignedIn {
@@ -127,6 +129,10 @@ pub struct SignedIn {
     pub access_token: AccessToken,
     /// The account was already known: update its credentials instead of adding a second account.
     pub already_connected: bool,
+    /// Userinfo really told what the account's picture is (`credentials.account.picture`, empty
+    /// for none). False when it could not say: no `profile` grant, or a URL that is not on a Google
+    /// image host. The stored picture must then be kept, not replaced by the empty value.
+    pub picture_known: bool,
 }
 
 #[derive(Deserialize)]
@@ -185,6 +191,7 @@ impl Google {
                 .call(),
         )?;
         let already_connected = existing_account_ids.contains(&user.sub);
+        let (picture, picture_known) = self.reported_picture(&access_token.scope, user.picture);
 
         Ok(SignedIn {
             credentials: Credentials {
@@ -192,16 +199,54 @@ impl Google {
                     account_id: user.sub,
                     email: user.email,
                     name: user.name,
-                    picture: Some(user.picture)
-                        .filter(|url| url.starts_with("https://"))
-                        .unwrap_or_default(),
+                    picture,
                 },
                 refresh_token,
                 scope: access_token.scope.clone(),
             },
             access_token,
             already_connected,
+            picture_known,
         })
+    }
+
+    /// What userinfo's `picture` says, as `(url, known)`. A URL the client would request is
+    /// known; an empty one is known to be none only when the `profile` scope was granted, since
+    /// without it Google leaves the field out; any other URL is not kept and says nothing.
+    pub(crate) fn reported_picture(&self, granted_scope: &str, picture: String) -> (String, bool) {
+        if picture.is_empty() {
+            return (picture, profile_granted(granted_scope));
+        }
+        if self.endpoints.allows_avatar_url(&picture) {
+            return (picture, true);
+        }
+
+        (String::new(), false)
+    }
+
+    /// The account's current profile picture URL from userinfo, one call with the access token the
+    /// caller already holds; empty only when Google really reports no picture. An answer for
+    /// another account (`sub` is not `account_id`) is `AccountMismatch`, and a URL that is not on a
+    /// Google image host is `InvalidResponse`: neither may be mistaken for "no picture". The call
+    /// is bounded by the short avatar timeout.
+    pub fn fetch_picture_url(&self, access_token: &str, account_id: &str) -> Result<String, Error> {
+        let user: UserInfo = parse(
+            self.agent
+                .get(&self.endpoints.userinfo)
+                .config()
+                .timeout_global(Some(self.avatar_timeout))
+                .build()
+                .header("Authorization", format!("Bearer {access_token}"))
+                .call(),
+        )?;
+        if user.sub != account_id {
+            return Err(Error::AccountMismatch);
+        }
+        if !user.picture.is_empty() && !self.endpoints.allows_avatar_url(&user.picture) {
+            return Err(Error::InvalidResponse);
+        }
+
+        Ok(user.picture)
     }
 
     /// `Error::TokenRejected` means the grant expired or was revoked and the account must reconnect.

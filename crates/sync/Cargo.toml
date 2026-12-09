@@ -14,7 +14,6 @@ sqlcipher = ["rusqlite/bundled-sqlcipher-vendored-openssl"]
 [dependencies]
 brief-calendar.workspace = true
 brief-google.workspace = true
-brief-mail.workspace = true
 brief-model.workspace = true
 brief-platform.workspace = true
 chrono.workspace = true

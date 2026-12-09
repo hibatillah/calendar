@@ -10,7 +10,6 @@ test-support = []
 
 [dependencies]
 brief-calendar.workspace = true
-brief-mail.workspace = true
 brief-model.workspace = true
 chrono.workspace = true
 chrono-tz.workspace = true

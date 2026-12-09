@@ -153,7 +153,7 @@ fn moved_event_keeps_its_placement_while_saving_and_a_snapshot_does_not_undo_it(
     );
     app.read_with(context, |app, _| {
         assert!(app.writes.is_empty());
-        assert_eq!(*app.events(), [confirmed]);
+        assert_eq!(&*app.events(), std::slice::from_ref(&confirmed));
         assert!(app.notices().is_empty());
     });
 }
@@ -549,7 +549,11 @@ fn a_chosen_calendar_colour_shows_at_once_and_is_dropped_when_google_refuses(
     });
     let operation_id = app.read_with(context, |app, _| {
         assert_eq!(app.calendar_color_override("account/work"), Some(0xdc2127));
-        assert_eq!(app.events()[0].color, 0xdc2127, "the grid follows at once");
+        assert_eq!(
+            app.event_color(&app.events()[0]),
+            0xdc2127,
+            "the grid follows at once"
+        );
         app.pending_calendar_colors[0].operation_id.clone()
     });
 
@@ -560,8 +564,26 @@ fn a_chosen_calendar_colour_shows_at_once_and_is_dropped_when_google_refuses(
     );
     app.read_with(context, |app, _| {
         assert!(app.pending_calendar_colors.is_empty());
-        assert_eq!(app.events()[0].color, 0x8c9ef8, "rolled back");
+        assert_eq!(
+            app.event_color(&app.events()[0]),
+            app.derived_calendar_colors["account/work"],
+            "rolled back to the derived colour"
+        );
         assert!(app.write_notice.is_some());
+    });
+}
+
+#[gpui::test]
+fn an_event_without_its_own_colour_shows_the_colour_of_its_sidebar_tile_with_no_write_running(
+    context: &mut TestAppContext,
+) {
+    let (_feed, app, _event, context) = world(context, true);
+    app.read_with(context, |app, _| {
+        assert!(app.writes.is_empty() && app.pending_calendar_colors.is_empty());
+        let tile = app.calendar_display_color("account/work").unwrap();
+        assert_ne!(tile, 0x8c9ef8, "Google's colour is not one of the eight");
+        assert!(matches!(app.events(), std::borrow::Cow::Borrowed(_)));
+        assert_eq!(app.event_color(&app.events()[0]), tile);
     });
 }
 
@@ -647,7 +669,10 @@ fn an_event_colour_is_placed_at_once_and_restored_when_the_write_fails(
     );
     app.read_with(context, |app, _| {
         assert!(app.writes.is_empty());
-        assert_eq!(app.events()[0].color, event.color);
+        assert_eq!(
+            app.event_color(&app.events()[0]),
+            app.calendar_display_color("account/work").unwrap()
+        );
         assert!(!app.notices().is_empty());
     });
 }
@@ -850,16 +875,47 @@ fn the_form_lists_reminders_follows_defaults_until_changed_and_adds_and_removes(
 }
 
 #[gpui::test]
-fn at_most_five_reminders_and_the_menu_adds_a_preset(context: &mut TestAppContext) {
+fn at_most_five_reminders_and_the_reminders_row_opens_a_preset_list_outside_the_sheet(
+    context: &mut TestAppContext,
+) {
     let (_feed, app, event, context) = world(context, true);
     app.update_in(context, |app, window, context| {
         app.open_sheet(event.clone(), true, window, context)
     });
     draw_1050(&app, context);
-    let add = context.debug_bounds("reminder-add").expect("Add reminder");
-    context.simulate_click(add.center(), Modifiers::default());
+    assert!(
+        context.debug_bounds("reminder-add").is_none(),
+        "there is no Add reminder button"
+    );
+    let row = context
+        .debug_bounds("sheet-reminders-header")
+        .expect("the reminders row");
+    context.simulate_click(row.center(), Modifiers::default());
     draw_1050(&app, context);
-    assert!(context.debug_bounds("reminder-menu").is_some());
+    let list = context
+        .debug_bounds("sheet-picker")
+        .expect("the preset list");
+    let sheet = context.debug_bounds("event-popover").unwrap();
+    assert!(list.right() <= sheet.left() || list.left() >= sheet.right());
+    assert!(context.debug_bounds("reminder-preset-0").is_some());
+    assert!(
+        context.debug_bounds("reminder-custom").is_none(),
+        "there is no Custom entry"
+    );
+    let five = context.debug_bounds("reminder-preset-5").unwrap();
+    context.simulate_click(five.center(), Modifiers::default());
+    draw_1050(&app, context);
+    app.read_with(context, |app, _| {
+        let sheet = app.sheet.as_ref().unwrap();
+        assert!(sheet.extras.picker.is_none(), "choosing closes the list");
+        assert!(
+            sheet
+                .reminders
+                .own
+                .as_ref()
+                .is_some_and(|own| own.contains(&5))
+        );
+    });
 
     app.update(context, |app, context| {
         for minutes in [0, 5, 30, 60, 1440] {
@@ -1035,4 +1091,52 @@ fn dragging_from_13_to_15_creates_13_to_15_also_scrolled_and_with_a_banner(
             app.gesture = None;
         });
     }
+}
+
+#[gpui::test]
+fn email_reminders_that_brief_keeps_count_against_the_limit_of_five(context: &mut TestAppContext) {
+    use brief_model::{ReminderMethod, ReminderOverride};
+
+    let (feed, app, event, context) = world(context, true);
+    let mut shown = with_extras(
+        snapshot(std::slice::from_ref(&event), true, Vec::new()),
+        true,
+    );
+    shown.extras.calendar_default_reminders.insert(
+        "account/work".into(),
+        vec![ReminderOverride {
+            method: ReminderMethod::Email,
+            minutes_before_start: 60,
+        }],
+    );
+    send(&feed, context, Update::Snapshot(shown));
+    app.update_in(context, |app, window, context| {
+        app.open_sheet(event.clone(), true, window, context)
+    });
+    app.update(context, |app, context| {
+        for minutes in [0, 5, 30, 1440] {
+            app.add_form_reminder(minutes, context);
+        }
+    });
+    app.read_with(context, |app, _| {
+        let sheet = app.sheet.as_ref().unwrap();
+        assert_eq!(sheet.reminders.own.as_ref().map(Vec::len), Some(4));
+        assert_eq!(
+            app.form_reminder_room(sheet),
+            0,
+            "the hidden email is the fifth"
+        );
+        assert!(sheet.reminders.error.is_none());
+    });
+    app.update(context, |app, context| app.add_form_reminder(15, context));
+    app.read_with(context, |app, _| {
+        let sheet = app.sheet.as_ref().unwrap();
+        assert_eq!(sheet.reminders.own.as_ref().map(Vec::len), Some(4));
+        assert!(sheet.reminders.error.is_some(), "a fifth popup is refused");
+        let saved = app
+            .reminders_to_send(&sheet.reminders, &sheet.base, true, "account/work")
+            .unwrap()
+            .unwrap();
+        assert!(saved.validate().is_ok(), "what is sent stays within five");
+    });
 }

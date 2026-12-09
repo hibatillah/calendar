@@ -212,7 +212,7 @@ impl Shell {
                             .px(px(8.0))
                             .pt(px(8.0))
                             .pb(px(10.0))
-                            .children(brief_model::EVENT_COLORS.iter().map(|color| {
+                            .children(super::colors::palette_colors().map(|color| {
                                 let target = color_event.clone();
                                 let id: &'static str = color.color_id;
                                 let swatch = super::colors::swatch(

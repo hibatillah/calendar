@@ -540,7 +540,13 @@ fn every_command_of_the_bar_runs_and_the_bar_lists_calendars_and_a_typed_date(
                 .find(|command| &command.id == id)
                 .expect("command");
             app.settings_open = false;
-            app.reset_overlays();
+            // Every command starts from a plain window.
+            app.close_calendar_layers();
+            app.calendar_menu = None;
+            app.delete_confirm = None;
+            app.command_bar = None;
+            app.shortcuts_open = false;
+            app.multi_selected.clear();
             app.run_command(command, window, context);
             assert!(app.command_bar.is_none(), "{id} closes the bar");
         });

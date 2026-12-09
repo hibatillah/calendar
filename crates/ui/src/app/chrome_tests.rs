@@ -13,19 +13,14 @@ fn draw(app: &Entity<Shell>, context: &mut VisualTestContext, width: f32, height
 }
 
 #[gpui::test]
-fn there_is_no_rail_and_mail_cannot_be_opened_from_the_window(context: &mut TestAppContext) {
+fn there_is_no_rail_and_the_window_is_calendar_only(context: &mut TestAppContext) {
     context.update(gpui_kit::init);
     let (app, context) = context.add_window_view(new_app);
     // The demo never writes preferences.json.
     app.update(context, |app, _| app.demo = true);
     draw(&app, context, 1050.0, 680.0);
 
-    for tile in [
-        "rail-calendar",
-        "rail-mail",
-        "rail-settings",
-        "rail-account",
-    ] {
+    for tile in ["rail-calendar", "rail-settings", "rail-account"] {
         assert!(context.debug_bounds(tile).is_none(), "{tile} is gone");
     }
     // The sidebar sits on the window edge, 240 px wide.
@@ -33,20 +28,19 @@ fn there_is_no_rail_and_mail_cannot_be_opened_from_the_window(context: &mut Test
     assert!(f32::from(new_event.left()) > crate::theme::SIDEBAR_CALENDAR_WIDTH - 60.0);
     assert!(f32::from(new_event.right()) <= crate::theme::SIDEBAR_CALENDAR_WIDTH);
 
-    // Ctrl+1 and Ctrl+2 no longer switch apps, and the module switch refuses Mail.
+    // Ctrl+1 and Ctrl+2 are not shortcuts: nothing opens or changes.
     context.simulate_keystrokes("ctrl-2");
-    app.read_with(context, |app, _| assert_eq!(app.module, Module::Calendar));
-    app.update(context, |app, context| {
-        app.switch_module(Module::Mail, context)
+    app.read_with(context, |app, _| {
+        assert!(!app.settings_open && app.sheet.is_none())
     });
-    app.read_with(context, |app, _| assert_eq!(app.module, Module::Calendar));
 
     context.simulate_keystrokes("ctrl-,");
     app.read_with(context, |app, _| assert!(app.settings_open));
     app.update_in(context, |app, window, context| {
-        app.close_settings();
+        app.close_settings(context);
         app.focus.focus(window, context);
     });
+    context.simulate_resize(size(px(1050.0), px(680.0)));
     draw(&app, context, 1050.0, 680.0);
     // The footer has only the help button; Settings (Ctrl+,) is the first item of its menu.
     let more = context.debug_bounds("calendar-help").expect("Help");
@@ -88,7 +82,6 @@ fn the_tray_flyout_has_no_shortcuts(context: &mut TestAppContext) {
     context.simulate_keystrokes("ctrl-2");
     context.simulate_keystrokes("n");
     app.read_with(context, |app, _| {
-        assert_eq!(app.module, Module::Calendar);
         assert!(app.selected.is_none() && app.sheet.is_none());
     });
 }
@@ -159,10 +152,7 @@ fn the_dialog_closes_from_its_button_the_scrim_and_escape_without_changing_the_a
             }
             _ => context.simulate_keystrokes("escape"),
         }
-        app.read_with(context, |app, _| {
-            assert!(!app.settings_open, "{close}");
-            assert_eq!(app.module, Module::Calendar, "{close}");
-        });
+        app.read_with(context, |app, _| assert!(!app.settings_open, "{close}"));
     }
 }
 
@@ -198,19 +188,15 @@ fn the_sidebar_is_behind_the_scrim_of_the_settings_dialog(context: &mut TestAppC
 
     context.simulate_keystrokes("ctrl-,");
     app.read_with(context, |app, _| assert!(app.settings_open));
-    // Ctrl+2 does nothing now: the dialog stays and the app stays Calendar.
+    // Ctrl+2 does nothing: the dialog stays.
     context.simulate_keystrokes("ctrl-2");
-    app.read_with(context, |app, _| {
-        assert!(app.settings_open && app.module == Module::Calendar)
-    });
+    app.read_with(context, |app, _| assert!(app.settings_open));
 
     // A click on the sidebar lands on the scrim: it closes the dialog and stays in the app.
     draw(&app, context, 1050.0, 680.0);
     let more = context.debug_bounds("calendar-help").expect("Help");
     context.simulate_click(more.center(), Modifiers::default());
-    app.read_with(context, |app, _| {
-        assert!(!app.settings_open && app.module == Module::Calendar)
-    });
+    app.read_with(context, |app, _| assert!(!app.settings_open));
 }
 
 #[gpui::test]
@@ -237,44 +223,6 @@ fn a_segmented_setting_saves_the_clicked_value(context: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_mail_consent_is_a_modal_below_the_header_band_and_escape_closes_it(
-    context: &mut TestAppContext,
-) {
-    context.update(gpui_kit::init);
-    let (app, context) = context.add_window_view(new_app);
-    app.update(context, |app, _| app.demo = true);
-    app.update_in(context, |app, window, context| {
-        app.open_settings("google", window, context);
-        app.open_mail_consent("account".into(), window, context);
-    });
-    draw(&app, context, 960.0, 600.0);
-
-    let dialog = context
-        .debug_bounds("consent-dialog")
-        .expect("the consent dialog");
-    assert!(
-        f32::from(dialog.top()) >= crate::theme::HEADER_HEIGHT,
-        "{dialog:?}"
-    );
-    assert!(context.debug_bounds("window-controls").is_some());
-    app.read_with(context, |app, _| assert!(app.modal_open()));
-    context.simulate_keystrokes("ctrl-2");
-    app.read_with(context, |app, _| {
-        assert!(
-            app.settings_open && app.module == Module::Calendar,
-            "shortcuts are inert"
-        )
-    });
-    context.simulate_keystrokes("escape");
-    app.read_with(context, |app, _| {
-        assert!(
-            app.consent.is_none() && app.settings_open,
-            "Escape closes only the step"
-        )
-    });
-}
-
-#[gpui::test]
 fn setup_is_the_settings_page_with_the_sidebar_the_menu_and_the_header(
     context: &mut TestAppContext,
 ) {
@@ -294,7 +242,7 @@ fn setup_is_the_settings_page_with_the_sidebar_the_menu_and_the_header(
         assert!(context.debug_bounds("settings-menu").is_some());
         let controls = context.debug_bounds("window-controls").expect("controls");
         assert!(f32::from(controls.top()) < crate::theme::HEADER_HEIGHT);
-        for selector in ["setup-step-0", "setup-step-1", "setup-step-2"] {
+        for selector in ["setup-step-0", "setup-step-1"] {
             assert!(context.debug_bounds(selector).is_some());
         }
     }
@@ -316,9 +264,7 @@ fn setup_is_locked_until_an_account_exists(context: &mut TestAppContext) {
 
     context.simulate_keystrokes("ctrl-2");
     context.simulate_keystrokes("escape");
-    app.read_with(context, |app, _| {
-        assert!(app.settings_open && app.module == Module::Calendar && app.setup)
-    });
+    app.read_with(context, |app, _| assert!(app.settings_open && app.setup));
     for tile in ["new-event", "calendar-help"] {
         let bounds = context.debug_bounds(tile).expect("the tile");
         context.simulate_click(bounds.center(), Modifiers::default());
@@ -330,7 +276,7 @@ fn setup_is_locked_until_an_account_exists(context: &mut TestAppContext) {
     app.update_in(context, |app, window, context| {
         app.apply_forwarded(
             &Launch {
-                module: Module::Mail,
+                new_event: true,
                 ..Launch::default()
             },
             window,
@@ -338,16 +284,16 @@ fn setup_is_locked_until_an_account_exists(context: &mut TestAppContext) {
         )
     });
     app.read_with(context, |app, _| {
-        assert!(app.settings_open && app.module == Module::Calendar)
+        assert!(app.settings_open && app.sheet.is_none())
     });
 
-    // The account appears: setup unlocks and the page shows the apps step.
+    // The account appears: setup unlocks and the page shows the last step.
     app.update(context, |app, _| {
-        load_demo(app, crate::demo::Variant::MailAccess)
+        load_demo(app, crate::demo::Variant::Healthy)
     });
     app.read_with(context, |app, _| {
         assert!(!app.setup_locked());
-        assert_eq!(app.setup_step(), setup::SetupStep::Apps);
+        assert_eq!(app.setup_step(), setup::SetupStep::Done);
     });
     draw(&app, context, 1050.0, 680.0);
     let open = context
@@ -355,10 +301,7 @@ fn setup_is_locked_until_an_account_exists(context: &mut TestAppContext) {
         .expect("Open Calendar");
     context.simulate_click(open.center(), Modifiers::default());
     app.read_with(context, |app, _| {
-        assert!(
-            !app.settings_open && app.module == Module::Calendar && !app.setup,
-            "leaving ends setup"
-        )
+        assert!(!app.settings_open && !app.setup, "leaving ends setup")
     });
 }
 
@@ -379,8 +322,8 @@ fn the_setup_step_follows_the_snapshot_and_the_sign_in(context: &mut TestAppCont
     assert!(context.debug_bounds("setup-signing-in").is_some());
     app.update(context, |app, _| {
         app.sign_in = SignInState::Idle;
-        load_demo(app, crate::demo::Variant::MailAccess);
-        assert_eq!(app.setup_step(), setup::SetupStep::Apps);
+        load_demo(app, crate::demo::Variant::Healthy);
+        assert_eq!(app.setup_step(), setup::SetupStep::Done);
     });
     draw(&app, context, 1050.0, 680.0);
     assert!(context.debug_bounds("setup-open-calendar").is_some());
@@ -393,7 +336,7 @@ fn open_calendar_ends_setup(context: &mut TestAppContext) {
     let (app, context) = context.add_window_view(new_app);
     app.update_in(context, |app, window, context| {
         app.demo = true;
-        load_demo(app, crate::demo::Variant::MailAccess);
+        load_demo(app, crate::demo::Variant::Healthy);
         app.setup = true;
         app.open_settings("google", window, context);
     });
@@ -402,13 +345,11 @@ fn open_calendar_ends_setup(context: &mut TestAppContext) {
         .debug_bounds("setup-open-calendar")
         .expect("Open Calendar");
     context.simulate_click(open.center(), Modifiers::default());
-    app.read_with(context, |app, _| {
-        assert!(!app.setup && !app.settings_open && app.module == Module::Calendar)
-    });
+    app.read_with(context, |app, _| assert!(!app.setup && !app.settings_open));
 }
 
 #[gpui::test]
-fn the_tray_menu_requests_open_a_fresh_event_or_message(context: &mut TestAppContext) {
+fn the_tray_menu_request_opens_a_fresh_event(context: &mut TestAppContext) {
     context.update(gpui_kit::init);
     let (app, context) = context.add_window_view(new_app);
     app.update(context, |app, _| {
@@ -419,23 +360,9 @@ fn the_tray_menu_requests_open_a_fresh_event_or_message(context: &mut TestAppCon
             today,
             false,
         ));
-        app.mail.snapshot_changed(&demo);
         app.snapshot = demo;
         app.snapshot_loaded = true;
     });
-    app.update_in(context, |app, window, context| {
-        app.apply_forwarded(
-            &Launch {
-                new_message: true,
-                module: Module::Mail,
-                ..Launch::default()
-            },
-            window,
-            context,
-        )
-    });
-    // Mail is frozen: the request does not leave the Calendar.
-    app.read_with(context, |app, _| assert_eq!(app.module, Module::Calendar));
     app.update_in(context, |app, window, context| {
         app.apply_forwarded(
             &Launch {
@@ -446,10 +373,7 @@ fn the_tray_menu_requests_open_a_fresh_event_or_message(context: &mut TestAppCon
             context,
         )
     });
-    app.read_with(context, |app, _| {
-        assert_eq!(app.module, Module::Calendar);
-        assert!(app.sheet.is_some());
-    });
+    app.read_with(context, |app, _| assert!(app.sheet.is_some()));
 }
 
 #[gpui::test]
@@ -492,11 +416,10 @@ fn the_open_window_rerenders_every_minute(context: &mut TestAppContext) {
     assert!(renders.get() > before, "the now-line needs a tick");
 }
 
-/// The demo snapshot as the first real one: accounts, calendars and mail.
+/// The demo snapshot as the first real one: accounts and calendars.
 fn load_demo(app: &mut Shell, variant: crate::demo::Variant) {
     let today = Utc::now().with_timezone(&crate::demo::ZONE).date_naive();
     let demo = Arc::new(crate::demo::snapshot_for(variant, today, false));
-    app.mail.snapshot_changed(&demo);
     app.snapshot = demo;
     app.snapshot_loaded = true;
 }
@@ -575,7 +498,7 @@ fn a_draft_request_and_setup_wait_for_the_first_real_snapshot(context: &mut Test
         app.startup = Some(Startup {
             decide_setup: true,
             setup_done: false,
-            draft: Some(DraftRequest::Message),
+            new_event: true,
         });
         app.settle_startup(window, context);
     });
@@ -586,7 +509,7 @@ fn a_draft_request_and_setup_wait_for_the_first_real_snapshot(context: &mut Test
     });
     app.read_with(context, |app, _| {
         assert!(!app.setup);
-        assert!(app.mail.composing(), "the draft opens once accounts exist");
+        assert!(app.sheet.is_some(), "the draft opens once accounts exist");
     });
 
     // Without any account setup starts on Google access, and the draft is not opened.
@@ -595,7 +518,7 @@ fn a_draft_request_and_setup_wait_for_the_first_real_snapshot(context: &mut Test
         app.startup = Some(Startup {
             decide_setup: true,
             setup_done: false,
-            draft: Some(DraftRequest::Event),
+            new_event: true,
         });
         load_demo(app, crate::demo::Variant::Empty);
         app.settle_startup(window, context);
@@ -606,107 +529,22 @@ fn a_draft_request_and_setup_wait_for_the_first_real_snapshot(context: &mut Test
 }
 
 #[gpui::test]
-fn escape_cancels_the_consent_during_setup(context: &mut TestAppContext) {
-    context.update(gpui_kit::init);
-    let (app, context) = context.add_window_view(new_app);
-    app.update_in(context, |app, window, context| {
-        app.demo = true;
-        load_demo(app, crate::demo::Variant::MailAccess);
-        app.setup = true;
-        app.open_mail_consent("personal".into(), window, context);
-    });
-    draw(&app, context, 1050.0, 680.0);
-    assert!(context.debug_bounds("consent-dialog").is_some());
-    context.simulate_keystrokes("escape");
-    app.read_with(context, |app, _| {
-        assert!(app.consent.is_none() && app.setup)
-    });
-}
-
-#[gpui::test]
-fn consent_follows_only_its_own_attempt(context: &mut TestAppContext) {
-    use crate::service::{ConsentOutcome, ConsentProgress, ConsentUpdate};
-    context.update(gpui_kit::init);
-    let (app, context) = context.add_window_view(new_app);
-    app.update_in(context, |app, window, context| {
-        app.demo = true;
-        app.open_mail_consent("account".into(), window, context);
-        app.continue_consent(context);
-        let attempt = app.consent.as_ref().and_then(|consent| consent.attempt);
-        let stale = app.handle.connect_mail_attempt("account".into());
-        assert_ne!(Some(stale), attempt);
-        let update = |attempt, progress| ConsentUpdate { attempt, progress };
-
-        app.handle_consent_updates(
-            vec![update(
-                stale,
-                ConsentProgress::Finished(ConsentOutcome::Granted("old".into())),
-            )],
-            context,
-        );
-        assert!(
-            app.consent.is_some(),
-            "an earlier attempt's result is ignored"
-        );
-
-        let attempt = attempt.expect("Continue started an attempt");
-        app.handle_consent_updates(vec![update(attempt, ConsentProgress::Waiting)], context);
-        assert_eq!(
-            app.consent.as_ref().map(|c| c.stage.clone()),
-            Some(consent::Stage::Waiting)
-        );
-        app.handle_consent_updates(
-            vec![update(
-                attempt,
-                ConsentProgress::Finished(ConsentOutcome::Failed("No".into())),
-            )],
-            context,
-        );
-        assert_eq!(
-            app.consent.as_ref().map(|c| c.stage.clone()),
-            Some(consent::Stage::Denied("No".into()))
-        );
-        app.handle_consent_updates(
-            vec![update(
-                attempt,
-                ConsentProgress::Finished(ConsentOutcome::Busy),
-            )],
-            context,
-        );
-        assert_eq!(
-            app.consent.as_ref().map(|c| c.stage.clone()),
-            Some(consent::Stage::Busy)
-        );
-        app.handle_consent_updates(
-            vec![update(
-                attempt,
-                ConsentProgress::Finished(ConsentOutcome::Granted("ok".into())),
-            )],
-            context,
-        );
-        assert!(app.consent.is_none());
-    });
-}
-
-#[gpui::test]
 fn a_flyout_event_leaves_settings_for_the_calendar(context: &mut TestAppContext) {
     context.update(gpui_kit::init);
     let (app, context) = context.add_window_view(new_app);
     app.update_in(context, |app, window, context| {
         app.demo = true;
         load_demo(app, crate::demo::Variant::Healthy);
-        app.switch_module(Module::Mail, context);
-        app.open_settings("mail", window, context);
+        app.open_settings("tray", window, context);
         let event = super::tests::event_at(app, app.date, 540);
         app.open_event(event, context);
         assert!(!app.settings_open);
-        assert_eq!(app.module, Module::Calendar);
         assert!(app.selected.is_some());
     });
 }
 
 #[gpui::test]
-fn settings_over_an_editor_or_compose_keeps_its_shortcuts(context: &mut TestAppContext) {
+fn settings_over_an_editor_keeps_its_shortcuts(context: &mut TestAppContext) {
     context.update(gpui_kit::init);
     let (app, context) = context.add_window_view(new_app);
     app.update_in(context, |app, window, context| {
@@ -722,9 +560,7 @@ fn settings_over_an_editor_or_compose_keeps_its_shortcuts(context: &mut TestAppC
         app.focus.focus(window, context);
     });
     context.simulate_keystrokes("escape");
-    app.read_with(context, |app, _| {
-        assert!(!app.settings_open && app.module == Module::Calendar)
-    });
+    app.read_with(context, |app, _| assert!(!app.settings_open));
 }
 
 #[gpui::test]
@@ -787,4 +623,80 @@ fn a_disconnected_accounts_page_moves_to_one_that_still_exists(context: &mut Tes
         assert!(app.settings_section.starts_with("account:"));
         assert_ne!(app.settings_section, "account:gone");
     });
+}
+
+#[gpui::test]
+fn the_account_page_head_shows_the_profile_photo_through_the_round_tile(
+    context: &mut TestAppContext,
+) {
+    use super::write_tests::{send, snapshot, world};
+    use crate::service::{AccountAvatar, Update};
+
+    let (feed, app, _event, context) = world(context, true);
+    context.simulate_resize(size(px(1050.0), px(680.0)));
+    let mut with_photo = snapshot(&[], true, Vec::new());
+    with_photo.extras.avatars.insert(
+        "account".into(),
+        AccountAvatar {
+            format: brief_google::ImageFormat::Png,
+            bytes: brief_google::test_png(128, 128).into(),
+        },
+    );
+    send(&feed, context, Update::Snapshot(with_photo));
+    app.update_in(context, |app, window, context| {
+        app.settings_open = true;
+        app.select_settings_section("account:account", window, context);
+    });
+    draw(&app, context, 1050.0, 680.0);
+    assert!(
+        context.debug_bounds("account-photo").is_some(),
+        "the photo fills the head tile"
+    );
+    app.read_with(context, |app, _| {
+        assert!(app.account_photos.contains_key("account"))
+    });
+
+    // Without a photo the tile keeps the initial.
+    send(
+        &feed,
+        context,
+        Update::Snapshot(snapshot(&[], true, Vec::new())),
+    );
+    draw(&app, context, 1050.0, 680.0);
+    assert!(context.debug_bounds("account-photo").is_none());
+}
+
+#[gpui::test]
+fn the_reconnect_banner_sits_with_the_access_group_not_at_the_bottom_of_the_account_page(
+    context: &mut TestAppContext,
+) {
+    use super::write_tests::{send, snapshot, world};
+    use crate::service::Update;
+
+    let (feed, app, _event, context) = world(context, true);
+    context.simulate_resize(size(px(1050.0), px(680.0)));
+    let mut needs_sign_in = snapshot(&[], true, Vec::new());
+    needs_sign_in.accounts[0].permissions = None;
+    send(&feed, context, Update::Snapshot(needs_sign_in));
+    app.update(context, |app, _| app.snapshot_loaded = true);
+    app.update_in(context, |app, window, context| {
+        app.settings_open = true;
+        app.snapshot_loaded = true;
+        app.select_settings_section("account:account", window, context);
+    });
+    app.update(context, |app, _| {
+        app.store_error = Some("The cache is unreadable.".into())
+    });
+    draw(&app, context, 1050.0, 680.0);
+
+    let live = context
+        .debug_bounds("account-live-notices")
+        .expect("the reconnect banner block");
+    let notes = context
+        .debug_bounds("account-notes")
+        .expect("the static notices block");
+    assert!(
+        live.top() < notes.top(),
+        "live feedback sits above the static notes: {live:?} {notes:?}"
+    );
 }

@@ -13,7 +13,6 @@ publish = false
 [workspace.dependencies]
 brief-calendar = { path = "crates/calendar" }
 brief-google = { path = "crates/google" }
-brief-mail = { path = "crates/mail" }
 brief-model = { path = "crates/model" }
 brief-platform = { path = "crates/platform" }
 # Both executables must open the cache the same way, so the encrypted cache is on for every user.

@@ -4,13 +4,11 @@ extern crate gpui_kit as gpui;
 mod app;
 mod demo;
 mod fonts;
-mod mail;
 mod platform;
 mod service;
 mod theme;
 mod widgets;
 use app::{Launch, Preferences, Shell};
-use brief_model::Module;
 use brief_platform::{
     instance::{self, UI_INSTANCE},
     logging,
@@ -30,40 +28,21 @@ struct Request {
 }
 
 impl Request {
-    /// `--agenda`, `--settings[=page]`, `--mail`, `--new-event` and `--new-message` (the tray menu),
-    /// `--mail-message=<key>` (a clicked new-mail toast),
-    /// the demo-only `--mail-personal`, `--mail-three-pane`, `--mail-more` and `--mail-search`,
-    /// `--setup=client|signing-in|apps` (first launch, demo data), `--demo-consent=<stage>` and, for
-    /// reviewing screens without a Google account, `--demo`, `--demo=reconnect`, `--demo=mail-access` and `--demo=empty` (with `--mail-open` or `--mail-compose` to
-    /// start on an open message or the compose panel). Unknown arguments are ignored.
+    /// `--agenda`, `--settings[=page]` and `--new-event` (the tray menu),
+    /// `--setup=client|signing-in|done` (first launch, demo data) and, for reviewing screens
+    /// without a Google account, `--demo`, `--demo=reconnect` and `--demo=empty`. Unknown
+    /// arguments are ignored.
     fn from_arguments(arguments: impl Iterator<Item = String>) -> Self {
         let mut request = Self::default();
         for argument in arguments {
             match argument.as_str() {
                 "--agenda" => request.agenda = true,
                 "--settings" => request.launch.settings = Some("general".into()),
-                "--mail" => request.launch.module = Module::Mail,
-                "--mail-open" => {
-                    request.launch.module = Module::Mail;
-                    request.launch.mail_open = true;
-                }
-                "--mail-compose" => {
-                    request.launch.module = Module::Mail;
-                    request.launch.mail_compose = true;
-                }
-                "--setup=client" | "--setup=signing-in" | "--setup=apps" => {
+                "--setup=client" | "--setup=signing-in" | "--setup=done" => {
                     request.launch.demo = true;
                     request.launch.setup = argument.strip_prefix("--setup=").map(str::to_owned);
                 }
                 "--new-event" => request.launch.new_event = true,
-                "--new-message" => {
-                    request.launch.module = Module::Mail;
-                    request.launch.new_message = true;
-                }
-                "--mail-personal" => request.launch.mail_personal = true,
-                "--mail-three-pane" => request.launch.mail_three_pane = true,
-                "--mail-more" => request.launch.mail_more = true,
-                "--mail-search" => request.launch.mail_search = true,
                 "--calendar-month" => request.launch.calendar_month = true,
                 "--calendar-day" => request.launch.calendar_day = true,
                 "--calendar-event" => request.launch.calendar_event = true,
@@ -80,22 +59,10 @@ impl Request {
                         .strip_prefix("--calendar-days=")
                         .and_then(|days| days.parse().ok());
                 }
-                other if other.starts_with("--mail-message=") => {
-                    request.launch.module = Module::Mail;
-                    request.launch.mail_message = other
-                        .strip_prefix("--mail-message=")
-                        .filter(|key| !key.is_empty())
-                        .map(str::to_owned);
-                }
                 "--demo" => request.launch.demo = true,
                 "--demo=empty" => {
                     request.launch.demo = true;
                     request.launch.empty = true;
-                }
-                "--demo=mail-access" => {
-                    request.launch.demo = true;
-                    request.launch.mail_access = true;
-                    request.launch.module = Module::Mail;
                 }
                 "--demo=reconnect" => {
                     request.launch.demo = true;
@@ -107,10 +74,6 @@ impl Request {
                     } else if let Some(view) = other.strip_prefix("--demo-view=") {
                         request.launch.demo = true;
                         request.launch.view = Some(view.to_owned());
-                    } else if let Some(stage) = other.strip_prefix("--demo-consent=") {
-                        request.launch.demo = true;
-                        request.launch.mail_access = true;
-                        request.launch.consent = Some(stage.to_owned());
                     }
                 }
             }
@@ -146,7 +109,7 @@ fn main() {
         match instance::acquire(UI_INSTANCE) {
             Ok(instance) => instance,
             Err(_) => {
-                // The running process acts on Settings, Mail and message requests itself.
+                // The running process acts on Settings and new-event requests itself.
                 let arguments: Vec<String> = std::env::args().skip(1).collect();
                 platform::forward_arguments(&arguments);
                 return platform::focus_existing_window();
@@ -175,8 +138,6 @@ fn main() {
                 let variant =
                     if request.launch.empty || matches!(setup, Some("client" | "signing-in")) {
                         demo::Variant::Empty
-                    } else if request.launch.mail_access || setup == Some("apps") {
-                        demo::Variant::MailAccess
                     } else if request.launch.reconnect {
                         demo::Variant::Reconnect
                     } else {
@@ -260,7 +221,7 @@ fn main() {
 }
 
 /// A request from a later UI process: show the main window (also when this process only shows
-/// the tray's agenda popup) and apply the Settings, Mail or message part of it.
+/// the tray's agenda popup) and apply the Settings or new-event part of it.
 fn forwarded_request(arguments: Vec<String>, context: &mut App) {
     let request = Request::from_arguments(arguments.into_iter());
     if request.agenda {
@@ -270,7 +231,7 @@ fn forwarded_request(arguments: Vec<String>, context: &mut App) {
     apply_to_main(request.launch, context);
 }
 
-/// Shows the main window and applies the Settings, Mail or message part of `launch` to it.
+/// Shows the main window and applies the Settings or new-event part of `launch` to it.
 fn apply_to_main(launch: Launch, context: &mut App) {
     context.global_mut::<DesktopState>().launch = launch.clone();
     open_main(context);
@@ -283,18 +244,6 @@ fn apply_to_main(launch: Launch, context: &mut App) {
             })
         });
     }
-}
-
-/// Opens one message of the flyout's mail list in the main window.
-pub fn show_message(message_key: String, context: &mut App) {
-    apply_to_main(
-        Launch {
-            module: Module::Mail,
-            mail_message: Some(message_key),
-            ..Launch::default()
-        },
-        context,
-    );
 }
 
 /// "New event" of the flyout: the main window with an empty event form.
@@ -436,7 +385,7 @@ fn show_agenda(context: &mut App) {
             let view = context
                 .new(|context| Shell::new(window, context, true, model, service, preferences));
             if demo {
-                view.update(context, |app, _| app.use_demo_mail());
+                view.update(context, |app, _| app.use_demo());
             }
             window.activate_window();
             context.new(|context| base::Root::new(view, window, context).bg(transparent_black()))
@@ -451,7 +400,6 @@ fn show_agenda(context: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::Request;
-    use brief_model::Module;
 
     fn request(arguments: &[&str]) -> Request {
         Request::from_arguments(arguments.iter().map(|argument| argument.to_string()))
@@ -469,23 +417,21 @@ mod tests {
             request(&["--settings=google"]).launch.settings.as_deref(),
             Some("google")
         );
-        assert_eq!(request(&["--mail"]).launch.module, Module::Mail);
-        let message = request(&["--mail-message=gmail:account:abc"]).launch;
-        assert_eq!(message.module, Module::Mail);
-        assert_eq!(message.mail_message.as_deref(), Some("gmail:account:abc"));
-        assert_eq!(request(&["--mail-message="]).launch.mail_message, None);
-        let open = request(&["--mail-open"]).launch;
-        assert!(open.mail_open && !open.mail_compose && open.module == Module::Mail);
-        let draft = request(&["--new-message"]).launch;
-        assert!(draft.new_message && !draft.new_event && draft.module == Module::Mail);
         assert!(request(&["--new-event"]).launch.new_event);
-        let compose = request(&["--mail-compose"]).launch;
-        assert!(compose.mail_compose && !compose.mail_open && compose.module == Module::Mail);
         let setup = request(&["--setup=signing-in"]).launch;
         assert!(setup.demo && setup.setup.as_deref() == Some("signing-in"));
         assert_eq!(request(&["--setup=other"]), Request::default());
-        let consent = request(&["--demo-consent=denied"]).launch;
-        assert!(consent.demo && consent.consent.as_deref() == Some("denied"));
+        // The removed Mail arguments are ignored like any unknown one.
+        for old in [
+            "--mail",
+            "--mail-message=x",
+            "--new-message",
+            "--demo=mail-access",
+            "--demo-consent=ask",
+            "--setup=apps",
+        ] {
+            assert_eq!(request(&[old]), Request::default(), "{old}");
+        }
         assert_eq!(request(&["--unknown"]), Request::default());
     }
 
@@ -493,8 +439,6 @@ mod tests {
     fn demo_flags_never_leave_demo_half_set() {
         let plain = request(&["--demo"]);
         assert!(plain.launch.demo && !plain.launch.reconnect);
-        let access = request(&["--demo=mail-access"]).launch;
-        assert!(access.demo && access.mail_access && access.module == Module::Mail);
         let broken = request(&["--demo=reconnect"]);
         assert!(broken.launch.demo && broken.launch.reconnect);
     }

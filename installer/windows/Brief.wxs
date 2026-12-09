@@ -4,7 +4,7 @@
            UpgradeCode="AA88641A-078C-443B-AD3C-259B25A04D99" Scope="perMachine">
     <MajorUpgrade DowngradeErrorMessage="A newer version of Brief is already installed." />
     <MediaTemplate EmbedCab="yes" />
-    <Property Id="ARPCOMMENTS" Value="Brief, a Calendar and Mail desktop app. User data is preserved when uninstalling." />
+    <Property Id="ARPCOMMENTS" Value="Brief, a Google Calendar desktop app. User data is preserved when uninstalling." />
     <Icon Id="BriefIcon" SourceFile="$(var.PackagePath)\brief.ico" />
     <Property Id="ARPPRODUCTICON" Value="BriefIcon" />
     <WixVariable Id="WixUILicenseRtf" Value="$(var.LicensePath)" />
@@ -41,7 +41,7 @@
     <StandardDirectory Id="ProgramMenuFolder">
       <Directory Id="CalendarMenuFolder" Name="Brief">
         <Component Id="CalendarShortcuts" Guid="F1081173-2A78-4FC8-83F5-FE59DD84CC46">
-          <!-- The AppUserModelID lets Windows attribute the tray's toasts (reminders, new mail) to Brief
+          <!-- The AppUserModelID lets Windows attribute the tray's toasts (event reminders) to Brief
                with this icon; brief.exe sets the same id on itself (crates/tray/src/toast.rs). -->
           <Shortcut Id="StartCalendar" Name="Brief" Target="[INSTALLFOLDER]Run-Brief.cmd"
                     Show="minimized" WorkingDirectory="INSTALLFOLDER" Icon="BriefIcon">

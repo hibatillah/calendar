@@ -2,7 +2,7 @@
 //! no async runtime, so its idle memory stays small. The UI is a separate process that this one
 //! starts on demand; while it runs it owns syncing and this process only re-reads the cache.
 //!
-//! It also shows Windows toasts (event reminders, new Inbox mail), keeps the "Start with Windows"
+//! It also shows Windows toasts (event reminders), keeps the "Start with Windows"
 //! entry in step with the preference and, for the UI process, ends itself on request.
 //!
 //! Threads: the main thread (Win32 message loop, tray icon) and one worker thread that blocks until

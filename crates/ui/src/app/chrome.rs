@@ -5,17 +5,22 @@
 //! centred in the header; on Windows their hit area is the full header height (the last one also
 //! covers the margin to the window edge) so the top-right corner always closes the window.
 
-use super::modules::{AppHeader, PrimaryAction};
 use super::*;
-use crate::theme::{
-    CONTROL_HEIGHT, HEADER_HEIGHT, RADIUS_LG, RADIUS_MD, WINDOW_CLOSE, WINDOW_CLOSE_GLYPH,
-};
-use crate::widgets::{icon, kbd_on_primary, tip};
+use crate::theme::{CONTROL_HEIGHT, HEADER_HEIGHT, RADIUS_MD, WINDOW_CLOSE, WINDOW_CLOSE_GLYPH};
 
-/// Window size under which the primary action shows only its icon.
-const COMPACT_WIDTH: f32 = 1100.0;
 /// Gap between the window controls and the window edge.
 const CONTROLS_EDGE: f32 = 10.0;
+
+/// What the header shows: the shell lays it out and adds the window controls.
+pub(super) struct AppHeader {
+    /// A control before the title's buttons, such as the view dropdown.
+    pub leading: Option<AnyElement>,
+    pub title: String,
+    /// Small text on the title's baseline: "Week 50".
+    pub meta: Option<String>,
+    /// View controls, left to right.
+    pub controls: Vec<AnyElement>,
+}
 
 /// The header's title block: the title and a small meta on one baseline. It is not interactive, so
 /// it drags the window with the rest of the bar, and the title truncates before the buttons.
@@ -75,7 +80,7 @@ pub(super) fn movable<E: InteractiveElement>(element: E) -> E {
 }
 
 impl Shell {
-    /// The strip over a modal scrim (compose): it keeps the window draggable
+    /// The strip over a modal scrim: it keeps the window draggable
     /// and the window controls reachable above the dim layer.
     pub(super) fn modal_chrome(&self) -> Div {
         movable(div())
@@ -90,37 +95,26 @@ impl Shell {
             .child(self.window_controls())
     }
 
-    /// The 50 px header of the content column: the app's title, controls and primary action, then
-    /// the window controls. Empty space drags the window.
-    pub(super) fn view_header(
-        &self,
-        header: AppHeader,
-        compact: bool,
-        context: &mut Context<Self>,
-    ) -> Div {
+    /// The 50 px header of the content column: the title, controls, then the window controls.
+    /// Empty space drags the window.
+    pub(super) fn view_header(&self, header: AppHeader, context: &mut Context<Self>) -> Div {
         let AppHeader {
             leading,
             title,
             meta,
             controls,
-            primary,
         } = header;
-        let calendar = self.module == Module::Calendar;
 
-        // The title sits at the start of the bar and the buttons at its end, in every app.
+        // The title sits at the start of the bar and the buttons at its end.
         let bar =
             movable(div())
                 .h(px(HEADER_HEIGHT))
                 .flex_shrink_0()
                 .flex()
                 .items_center()
-                .gap(px(if calendar { 8.0 } else { 6.0 }))
-                .pl(px(if calendar && self.sidebar_hidden {
-                    10.0
-                } else {
-                    16.0
-                }))
-                .when(calendar && self.sidebar_hidden, |element| {
+                .gap(px(8.0))
+                .pl(px(if self.sidebar_hidden { 10.0 } else { 16.0 }))
+                .when(self.sidebar_hidden, |element| {
                     element.child(
                         crate::widgets::nav_button("show-sidebar", "icons/panel-left.svg", 15.0)
                             .debug_selector(|| "show-sidebar".into())
@@ -129,72 +123,12 @@ impl Shell {
                             })),
                     )
                 })
-                .child(title_block(title, meta, calendar))
+                .child(title_block(title, meta, true))
                 .children(leading)
                 .children(controls)
-                .when_some(primary, |element, action| {
-                    element.child(self.primary_action(action, compact, context))
-                })
                 .child(self.window_controls());
 
         div().flex_shrink_0().flex().flex_col().child(bar)
-    }
-
-    /// The primary button of the header: icon, label and shortcut, or the icon alone with a tooltip
-    /// when the window is narrow.
-    fn primary_action(
-        &self,
-        action: PrimaryAction,
-        compact: bool,
-        context: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let palette = p();
-        let PrimaryAction {
-            id,
-            icon: path,
-            label,
-            key,
-            run,
-        } = action;
-        let button = div()
-            .id(id)
-            .occlude()
-            .on_mouse_down(MouseButton::Left, |_, _, context| {
-                context.stop_propagation()
-            })
-            .cursor_pointer()
-            .ml(px(4.0))
-            .h(px(CONTROL_HEIGHT))
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .justify_center()
-            .gap(px(6.0))
-            .rounded(px(RADIUS_LG))
-            .bg(rgb(palette.primary))
-            .text_size(px(13.0))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(rgb(palette.on_primary))
-            .hover(|style| style.opacity(0.9))
-            .on_click(context.listener(move |app, _, window, context| run(app, window, context)));
-
-        if compact {
-            tip(button, format!("{label} ({key})"))
-                .w(px(CONTROL_HEIGHT))
-                .child(icon(path, 13.0, palette.on_primary))
-        } else {
-            button
-                .pl(px(9.0))
-                .pr(px(6.0))
-                .child(icon(path, 13.0, palette.on_primary))
-                .child(label)
-                .child(kbd_on_primary(key))
-        }
-    }
-
-    /// Whether the header's primary action shows only its icon in a window this wide.
-    pub(super) fn header_is_compact(&self, window: &Window) -> bool {
-        f32::from(window.viewport_size().width) < COMPACT_WIDTH
     }
 
     /// Minimise, maximise and close: 28 px buttons centred in the header. On Windows the caption
@@ -276,14 +210,11 @@ impl Shell {
             ))
     }
 
-    /// A dialog is open (Settings is a page, not a dialog): module and search
-    /// shortcuts must not act under it.
+    /// A dialog is open (Settings is a page, not a dialog): the shortcuts must not act under it.
     pub(super) fn modal_open(&self) -> bool {
-        // The Settings page sits above compose and the event editor, so they are not in the way
-        // of the shortcuts there.
-        self.consent.is_some()
-            || self.dialog_open()
-            || (!self.settings_open && (self.mail.composing() || self.sheet.is_some()))
+        // The Settings dialog sits above the event editor, so the editor is not in the way of the
+        // shortcuts there.
+        self.dialog_open() || (!self.settings_open && self.sheet.is_some())
     }
 
     /// Leaves the Settings page and returns the keyboard to the window, so shortcuts work after
@@ -291,13 +222,13 @@ impl Shell {
     pub(super) fn leave_settings(&mut self, window: &mut Window, context: &mut Context<Self>) {
         // Setup without an account has nowhere else to go.
         if self.settings_open && !self.setup_locked() {
-            self.close_settings();
+            self.close_settings(context);
             self.focus.focus(window, context);
             context.notify();
         }
     }
 
-    /// A text field (search, compose, editor) holds the focus, so plain keys are text.
+    /// A text field (search, editor) holds the focus, so plain keys are text.
     pub(super) fn text_input_focused(&self, window: &Window, context: &App) -> bool {
         self.focus.contains_focused(window, context) && !self.focus.is_focused(window)
     }
@@ -315,13 +246,8 @@ impl Shell {
         }
         let key = event.keystroke.key.as_str();
         match key {
-            "\\" if self.module == Module::Calendar => {
-                self.set_sidebar_hidden(!self.sidebar_hidden, context)
-            }
+            "\\" => self.set_sidebar_hidden(!self.sidebar_hidden, context),
             "," => self.show_settings(window, context),
-            "k" if self.module == Module::Mail && !self.settings_open => {
-                self.open_search(window, context)
-            }
             _ => return false,
         }
 

@@ -92,8 +92,7 @@ impl Shell {
         window: &Window,
         context: &mut Context<Self>,
     ) {
-        let over_grid = self.module == Module::Calendar
-            && self.view != GridView::Month
+        let over_grid = self.view != GridView::Month
             && !self.settings_open
             && !self.modal_open()
             && self.selected.is_none()
@@ -174,13 +173,13 @@ impl Shell {
             if !self
                 .writable_calendars()
                 .any(|calendar| calendar.key == copy.calendar_id)
-                && let Some((key, color)) = self
+                && let Some(key) = self
                     .writable_calendars()
                     .next()
-                    .map(|calendar| (calendar.key.clone(), calendar.color))
+                    .map(|calendar| calendar.key.clone())
             {
+                copy.color = self.calendar_display_color(&key).unwrap_or(copy.color);
                 copy.calendar_id = key;
-                copy.color = color;
             }
             match self.submit(Action::Create(copy), context) {
                 Ok(_) => self.multi_selected.retain(|id| *id != event_id),

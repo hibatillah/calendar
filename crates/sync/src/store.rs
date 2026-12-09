@@ -13,19 +13,19 @@ use chrono::{DateTime, Utc};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use std::{collections::HashMap, path::Path, time::Duration};
 
+mod avatars;
 mod cipher;
 mod event_edits;
 mod journal;
-mod mail;
 mod suggestions;
 mod sync_time;
 mod upcoming;
 mod zone;
 
+pub use avatars::AvatarStatus;
 pub use cipher::{ENCRYPTED_BUILD, Encryption, import_legacy_cache};
 pub use event_edits::{SeriesRecord, SeriesUpdate};
 pub use journal::{Operation, OperationKind, OperationState};
-pub use mail::{CachedMail, MailCursor, SendRecord, SendState};
 pub use suggestions::{AttendeeSuggestion, LocationSuggestion};
 pub use upcoming::{UpcomingCache, UpcomingState};
 
@@ -36,6 +36,12 @@ CREATE TABLE IF NOT EXISTS accounts (
     email TEXT NOT NULL,
     name TEXT NOT NULL,
     picture TEXT NOT NULL
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS account_avatars (
+    account_id TEXT PRIMARY KEY REFERENCES accounts(account_id) ON DELETE CASCADE,
+    source_url TEXT NOT NULL,
+    image BLOB,
+    fetched_at INTEGER NOT NULL
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS calendars (
     account_id TEXT NOT NULL REFERENCES accounts(account_id) ON DELETE CASCADE,
@@ -138,57 +144,6 @@ CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 ) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS mail_state (
-    account_id TEXT PRIMARY KEY REFERENCES accounts(account_id) ON DELETE CASCADE,
-    history_id TEXT,
-    synced_at INTEGER
-) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS mail_labels (
-    account_id TEXT NOT NULL REFERENCES accounts(account_id) ON DELETE CASCADE,
-    label_id TEXT NOT NULL,
-    name TEXT NOT NULL,
-    is_system INTEGER NOT NULL,
-    PRIMARY KEY (account_id, label_id)
-) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS mail_messages (
-    account_id TEXT NOT NULL REFERENCES accounts(account_id) ON DELETE CASCADE,
-    message_id TEXT NOT NULL,
-    thread_id TEXT NOT NULL,
-    from_name TEXT NOT NULL,
-    from_address TEXT NOT NULL,
-    subject TEXT NOT NULL,
-    snippet TEXT NOT NULL,
-    received_at INTEGER NOT NULL,
-    unread INTEGER NOT NULL,
-    starred INTEGER NOT NULL,
-    has_attachments INTEGER NOT NULL,
-    folder TEXT NOT NULL,
-    labels TEXT NOT NULL,
-    to_line TEXT NOT NULL,
-    cc_line TEXT NOT NULL,
-    rfc_message_id TEXT NOT NULL,
-    references_header TEXT NOT NULL,
-    PRIMARY KEY (account_id, message_id)
-) WITHOUT ROWID;
-CREATE INDEX IF NOT EXISTS mail_messages_received ON mail_messages (received_at);
-CREATE TABLE IF NOT EXISTS mail_bodies (
-    account_id TEXT NOT NULL,
-    message_id TEXT NOT NULL,
-    blocks TEXT NOT NULL,
-    attachments TEXT NOT NULL,
-    PRIMARY KEY (account_id, message_id),
-    FOREIGN KEY (account_id, message_id) REFERENCES mail_messages(account_id, message_id) ON DELETE CASCADE
-) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS mail_sends (
-    operation_id TEXT PRIMARY KEY,
-    account_id TEXT NOT NULL REFERENCES accounts(account_id) ON DELETE CASCADE,
-    rfc_message_id TEXT NOT NULL,
-    thread_id TEXT NOT NULL,
-    state TEXT NOT NULL,
-    message_id TEXT NOT NULL DEFAULT '',
-    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
-    issued INTEGER NOT NULL DEFAULT 0
-) WITHOUT ROWID;
 ";
 
 const EVENT_COLUMNS: &str = "account_id, calendar_id, event_id, title, start_at, end_at, timezone, all_day, description, location, color, revision, read_only, etag, recurring_event_id, operation_id, color_id, reminders, details";
@@ -233,14 +188,6 @@ impl Store {
         let (connection, encryption) = cipher::open(directory)?;
 
         Self::configure(connection, encryption)
-    }
-
-    /// Breaks the send journal, to test what happens when the store fails after a request was made.
-    #[cfg(test)]
-    pub(crate) fn break_send_journal(&self) {
-        self.connection
-            .execute_batch("DROP TABLE mail_sends")
-            .unwrap();
     }
 
     /// Makes every update of the write journal fail, to test a write that Google accepted and the
@@ -290,10 +237,29 @@ impl Store {
         })
     }
 
+    /// Adds the account or refreshes its profile, picture included: an empty picture is stored as
+    /// the answer that the account has none (the stored photo then goes at the next refresh).
     pub fn upsert_account(&self, account: &Account) -> Result<(), Error> {
         self.connection.execute(
             "INSERT INTO accounts (account_id, email, name, picture) VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT(account_id) DO UPDATE SET email = ?2, name = ?3, picture = ?4",
+            params![
+                account.account_id,
+                account.email,
+                account.name,
+                account.picture
+            ],
+        )?;
+
+        Ok(())
+    }
+
+    /// [`Store::upsert_account`] for a sign-in whose userinfo could not say what the picture is
+    /// (no `profile` grant, or a URL from outside Google's image hosts): the stored picture stays.
+    pub fn upsert_account_keeping_picture(&self, account: &Account) -> Result<(), Error> {
+        self.connection.execute(
+            "INSERT INTO accounts (account_id, email, name, picture) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(account_id) DO UPDATE SET email = ?2, name = ?3",
             params![
                 account.account_id,
                 account.email,
@@ -657,6 +623,10 @@ impl Store {
 /// and the token drop run in one `BEGIN IMMEDIATE` transaction: the second process waits for the
 /// first (busy timeout) and then finds nothing left to do.
 fn add_missing_columns(connection: &Connection) -> Result<(), Error> {
+    // Clean-up only: a cache that cannot drop them still opens, and the next open tries again.
+    if let Err(error) = drop_mail_tables(connection) {
+        tracing::warn!(action = "drop_mail_tables_failed", %error);
+    }
     let transaction = Transaction::new_unchecked(connection, TransactionBehavior::Immediate)?;
     add_column_if_missing(&transaction, "events", "color_id", "TEXT")?;
     add_column_if_missing(&transaction, "calendars", "default_reminders", "TEXT")?;
@@ -677,6 +647,22 @@ fn add_missing_columns(connection: &Connection) -> Result<(), Error> {
         transaction.execute_batch("DELETE FROM upcoming_state")?;
     }
     transaction.commit()?;
+
+    Ok(())
+}
+
+/// Brief used to cache Gmail. A cache file written by that build still holds the tables; they are
+/// dropped when the file is opened, children first, and nothing else in the file is touched. A
+/// failure is logged by the caller and never stops the open. Remove this once no such file can be
+/// left.
+fn drop_mail_tables(connection: &Connection) -> Result<(), Error> {
+    connection.execute_batch(
+        "DROP TABLE IF EXISTS mail_bodies;
+         DROP TABLE IF EXISTS mail_messages;
+         DROP TABLE IF EXISTS mail_labels;
+         DROP TABLE IF EXISTS mail_state;
+         DROP TABLE IF EXISTS mail_sends;",
+    )?;
 
     Ok(())
 }

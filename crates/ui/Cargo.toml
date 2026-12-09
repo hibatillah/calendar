@@ -18,7 +18,6 @@ gpui-kit = { version = "=0.11.0", default-features = false, features = [
 ] }
 brief-calendar.workspace = true
 brief-google.workspace = true
-brief-mail.workspace = true
 brief-model.workspace = true
 brief-platform.workspace = true
 brief-sync.workspace = true

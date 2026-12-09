@@ -459,7 +459,7 @@ impl Shell {
     ) -> Stateful<Div> {
         let palette = p();
         let (range, extra) = when_text(event, self.timezone, self.preferences.clock);
-        let event_color = crate::theme::tone(event.color);
+        let event_color = crate::theme::tone(self.event_color(event));
         let clicked = event.clone();
         let own_color = event_color != calendar_color;
         let bar = |color: u32| div().w(px(3.0)).h(px(34.0)).rounded_full().bg(rgb(color));

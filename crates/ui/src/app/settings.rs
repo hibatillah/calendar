@@ -1,22 +1,19 @@
 //! The Settings page: the settings menu in the sidebar and one section of grouped cards in the
 //! content column, inside the main window next to the rail. Accounts and Google access live in
-//! `accounts.rs`; the Turn on Mail consent step is `consent.rs`.
+//! `accounts.rs`.
 
-use super::preferences::{ClockFormat, MailDensity, MailLayout, ThemeChoice};
+use super::preferences::{ClockFormat, ThemeChoice};
 use super::*;
 use crate::theme::{CONTROL_HEIGHT, RADIUS_MD, SEARCH_HEIGHT};
 use crate::widgets::{
-    PillTone, Tone, banner, disabled_because, ghost_button, icon, kbd, micro_label, muted_text,
-    pill, segment, segmented, setting_group, setting_row, settings_alert, switch, tip,
+    PillTone, disabled_because, ghost_button, icon, kbd, micro_label, muted_text, pill, segment,
+    segmented, setting_group, setting_row, settings_alert, switch, tip,
 };
 use brief_platform::{
     settings::Settings,
     vault::{CLIENT_SECRET_KEY, CLIENT_SERVICE, Vault},
 };
 use std::rc::Rc;
-
-/// Sending stays off until the 1a checklist passes: a build flag, not a user setting.
-pub(crate) const SENDING_ENABLED: bool = false;
 
 /// Width of the column of cards in the content area.
 const PAGE_WIDTH: f32 = 640.0;
@@ -33,7 +30,7 @@ enum Entry {
     Page(&'static str, &'static str, &'static str, &'static str),
 }
 
-const ENTRIES: [Entry; 11] = [
+const ENTRIES: [Entry; 9] = [
     Entry::Heading("App"),
     Entry::Page(
         "general",
@@ -45,7 +42,7 @@ const ENTRIES: [Entry; 11] = [
         "notifications",
         "Notifications",
         "icons/bell.svg",
-        "toast reminder event mail alert",
+        "toast reminder event alert",
     ),
     Entry::Page(
         "tray",
@@ -72,21 +69,13 @@ const ENTRIES: [Entry; 11] = [
         "icons/clock.svg",
         "schedule hours marker",
     ),
-    Entry::Heading("Mail"),
-    Entry::Page(
-        "mail",
-        "Reading and writing",
-        "icons/mail.svg",
-        "reading layout density compact comfortable mark read shortcuts",
-    ),
     Entry::Heading("Accounts"),
 ];
 
-/// Every Settings page as `(id, title)`, for the command bar. The Mail pages stay out while Mail
-/// is frozen, except Privacy.
+/// Every Settings page as `(id, title)`, for the command bar.
 pub(super) fn settings_pages() -> impl Iterator<Item = (&'static str, &'static str)> {
     ENTRIES.iter().filter_map(|entry| match entry {
-        Entry::Page(id, title, ..) if *id != "mail" => Some((*id, *title)),
+        Entry::Page(id, title, ..) => Some((*id, *title)),
         _ => None,
     })
 }
@@ -129,7 +118,6 @@ pub(super) fn section_heading(section: &str, email: Option<&str>) -> String {
         "tray" => "Tray and startup".to_owned(),
         "calendar-view" => "Calendar view".to_owned(),
         "working-hours" => "Working hours".to_owned(),
-        "mail" => "Reading and writing".to_owned(),
         "privacy" => "Privacy and storage".to_owned(),
         "accounts" => "Google accounts".to_owned(),
         "google" => "Google access".to_owned(),
@@ -198,6 +186,7 @@ impl Shell {
         {
             return context.notify();
         }
+        self.commit_working_hours(context);
         self.working_form =
             (section == "working-hours").then(|| self.new_working_form(window, context));
         // Coming back from the setup guide keeps what was typed; any other way in starts from
@@ -247,7 +236,9 @@ impl Shell {
     }
 
     /// Leaves the Settings page and releases the page inputs.
-    pub(super) fn close_settings(&mut self) {
+    pub(super) fn close_settings(&mut self, context: &mut Context<Self>) {
+        // Valid edits of a time field that never lost focus are kept.
+        self.commit_working_hours(context);
         self.settings_open = false;
         // Leaving for Calendar with an account ends setup for good.
         if !self.snapshot.accounts.is_empty() {
@@ -397,7 +388,7 @@ impl Shell {
                     ),
                     setting_row(
                         "Time format",
-                        "How times appear in Calendar, Mail and the tray",
+                        "How times appear in Calendar and the tray",
                         self.choice(
                             "clock",
                             usize::from(self.preferences.clock == ClockFormat::Hours24),
@@ -421,24 +412,17 @@ impl Shell {
             .child(setting_group(
                 "Apps",
                 None,
-                [
-                    setting_row(
-                        "Open settings",
-                        "From any screen",
-                        Self::keys(&["Ctrl", ","]),
-                    ),
-                    setting_row(
-                        "Keyboard shortcuts",
-                        "Every shortcut in one list",
-                        ghost_button("shortcut-list-link", "Show all").on_click(context.listener(
-                            |app, _, _, context| {
-                                app.close_settings();
-                                app.shortcuts_open = true;
-                                context.notify();
-                            },
-                        )),
-                    ),
-                ],
+                [setting_row(
+                    "Keyboard shortcuts",
+                    "Every shortcut in one list",
+                    ghost_button("shortcut-list-link", "Show all").on_click(context.listener(
+                        |app, _, _, context| {
+                            app.close_settings(context);
+                            app.shortcuts_open = true;
+                            context.notify();
+                        },
+                    )),
+                )],
             ))
     }
 
@@ -448,11 +432,6 @@ impl Shell {
         context: &mut Context<Self>,
     ) -> Stateful<Div> {
         content
-            .child(settings_alert(
-                "notifications-alert",
-                "Reminders",
-                "A toast shows at each popup reminder of a timed event: the event's own reminders, else its calendar's defaults, else 10 minutes before. A calendar's reminders are switched in its \"···\" menu in the sidebar. Toasts come from the tray process, so they also work while the window is closed.",
-            ))
             .child(setting_group(
                 "Events",
                 None,
@@ -465,6 +444,11 @@ impl Shell {
                     context,
                     |preferences| preferences.reminders = !preferences.reminders,
                 )],
+            ))
+            .child(settings_alert(
+                "notifications-alert",
+                "Reminders",
+                "A toast shows at each popup reminder of a timed event: the event's own reminders, else its calendar's defaults, else 10 minutes before. A calendar's reminders are switched in its \"···\" menu in the sidebar. Toasts come from the tray process, so they also work while the window is closed.",
             ))
     }
 
@@ -488,7 +472,7 @@ impl Shell {
                     self.preference_switch(
                         "pref-close-to-tray",
                         "Keep running in the tray",
-                        "Closing the window keeps reminders and mail alerts on",
+                        "Closing the window keeps reminders on",
                         self.preferences.close_to_tray,
                         false,
                         context,
@@ -557,82 +541,6 @@ impl Shell {
             ))
     }
 
-    fn page_mail(&self, content: Stateful<Div>, context: &mut Context<Self>) -> Stateful<Div> {
-        let shortcuts = [
-            ("j / k", "Next / previous message"),
-            ("e", "Archive"),
-            ("#", "Move to Trash"),
-            ("u", "Mark as unread"),
-            ("s", "Star"),
-            ("r / a / f", "Reply / reply all / forward"),
-            ("c", "New message"),
-            ("/", "Search"),
-        ];
-
-        content
-            .when(!SENDING_ENABLED, |element| {
-                element.child(div().mb(px(20.0)).child(banner(
-                    Tone::Warning,
-                    "icons/lock.svg",
-                    "Sending and saving drafts are turned off in this build until the first release checks pass.",
-                )))
-            })
-            .child(setting_group(
-                "Reading",
-                None,
-                [
-                    setting_row(
-                        "Reading layout",
-                        "Focused opens a message over the list",
-                        self.choice(
-                            "mail-layout",
-                            usize::from(self.preferences.mail_layout == MailLayout::ThreePane),
-                            &["Focused", "Three-pane"],
-                            context,
-                            |app, index, _, context| {
-                                app.set_mail_layout(
-                                    [MailLayout::Focused, MailLayout::ThreePane][index],
-                                    context,
-                                )
-                            },
-                        ),
-                    ),
-                    setting_row(
-                        "List density",
-                        "Comfortable adds a snippet line",
-                        self.choice(
-                            "mail-density",
-                            usize::from(self.preferences.mail_density == MailDensity::Comfortable),
-                            &["Compact", "Comfortable"],
-                            context,
-                            |app, index, _, context| {
-                                let density = [MailDensity::Compact, MailDensity::Comfortable][index];
-                                app.save_preferences(context, |preferences| {
-                                    preferences.mail_density = density
-                                });
-                            },
-                        ),
-                    ),
-                    self.preference_switch(
-                        "pref-mark-read",
-                        "Mark as read when opened",
-                        "Opening a message marks it read. Not synced to Gmail yet, so real mail stays unread",
-                        self.preferences.mark_read_on_open,
-                        true,
-                        context,
-                        |preferences| preferences.mark_read_on_open = !preferences.mark_read_on_open,
-                    ),
-                ],
-            ))
-            .child(setting_group(
-                "Keyboard shortcuts",
-                None,
-                shortcuts.into_iter().map(|(keys, label)| {
-                    setting_row(label, "", div().flex().child(kbd(keys)))
-                }),
-            ))
-    }
-
     fn page_privacy(&self, content: Stateful<Div>) -> Stateful<Div> {
         let folder = brief_platform::paths::data_directory()
             .map(|path| path.display().to_string())
@@ -643,11 +551,6 @@ impl Shell {
                 "Privacy",
                 None,
                 [
-                    setting_row(
-                        "Load remote images",
-                        "Always blocked, so senders cannot see when you open mail. Mail never fetches sender icons either",
-                        pill(PillTone::Ok, "Always on"),
-                    ),
                     setting_row(
                         "Network",
                         "Brief only contacts Google. No analytics, no remote logging",
@@ -674,7 +577,7 @@ impl Shell {
                     ),
                     setting_row(
                         "Cache size limit",
-                        "How much mail Brief keeps on this PC",
+                        "How much calendar data Brief keeps on this PC",
                         disabled_because(
                             crate::widgets::button("cache-limit", "No limit"),
                             "Not available yet: the cache has no size limit",
@@ -683,7 +586,7 @@ impl Shell {
                     setting_row("Data folder", folder, div()),
                     setting_row(
                         "Logs",
-                        "Logs hold identifiers and outcomes only: never tokens, event content or message text.",
+                        "Logs hold identifiers and outcomes only: never tokens or event content.",
                         div(),
                     ),
                 ],
@@ -762,7 +665,7 @@ impl Shell {
         )
     }
 
-    /// The Settings sidebar (224 px): search, the App, Calendar and Mail pages, then the accounts
+    /// The Settings sidebar (224 px): search, the App and Calendar pages, then the accounts
     /// with their colour dot and a mark when one needs signing in, Google access and a plus to add
     /// an account.
     pub(super) fn settings_sidebar(&self, context: &mut Context<Self>) -> Div {
@@ -971,7 +874,7 @@ impl Shell {
     }
 
     /// The header of the open section: its title and description; the setup guide adds Back.
-    pub(super) fn settings_header(&self, context: &mut Context<Self>) -> super::modules::AppHeader {
+    pub(super) fn settings_header(&self, context: &mut Context<Self>) -> super::chrome::AppHeader {
         let email = self
             .settings_section
             .strip_prefix(ACCOUNT_PAGE)
@@ -995,12 +898,11 @@ impl Shell {
             .into_iter()
             .collect();
 
-        super::modules::AppHeader {
+        super::chrome::AppHeader {
             leading: None,
             title,
             meta: None,
             controls,
-            primary: None,
         }
     }
 
@@ -1113,7 +1015,6 @@ impl Shell {
             "tray" => self.page_tray(column, context),
             "calendar-view" => self.page_calendar_view(column, context),
             "working-hours" => self.working_hours_section(column, context),
-            "mail" => self.page_mail(column, context),
             "privacy" => self.page_privacy(column),
             "accounts" => self.no_account_page(column, context),
             "google" => self.google_section(column, context),
@@ -1173,14 +1074,13 @@ mod tests {
             section_after_removal("account:gone", std::iter::empty()),
             "accounts"
         );
-        assert_eq!(section_after_removal("mail", std::iter::empty()), "mail");
+        assert_eq!(section_after_removal("tray", std::iter::empty()), "tray");
     }
 
     #[test]
     fn account_google_and_guide_pages_are_known_and_others_are_not() {
         for section in [
             "general",
-            "mail",
             "accounts",
             "google",
             "google-guide",
@@ -1205,7 +1105,6 @@ mod tests {
             "tray",
             "calendar-view",
             "working-hours",
-            "mail",
             "privacy",
             "accounts",
             "google",

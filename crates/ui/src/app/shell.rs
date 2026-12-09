@@ -1,6 +1,5 @@
-//! The window's layout: the open app's sidebar, then the content column with its header.
-//! What is inside each app is drawn by the app (`modules.rs` lists them); overlays (event popover,
-//! compose, the Turn on Mail step) sit above the three columns.
+//! The window's layout: the sidebar, then the content column with its header.
+//! Overlays (event sheet, menus, Settings) sit above the columns.
 
 use super::*;
 
@@ -8,7 +7,7 @@ impl Render for Shell {
     fn render(&mut self, window: &mut Window, context: &mut Context<Self>) -> impl IntoElement {
         let palette = p();
         self.viewport_width = f32::from(window.viewport_size().width);
-        if !self.settings_open && self.module == Module::Calendar {
+        if !self.settings_open {
             self.ensure_sheet(window, context);
         }
         self.tick_form_anim(window);
@@ -25,8 +24,7 @@ impl Render for Shell {
             .font_family(crate::fonts::SANS)
             .on_key_down(
                 context.listener(|app, event: &KeyDownEvent, window, context| {
-                    // The tray flyout is a separate view of today: it has no shortcuts and must
-                    // never switch the hidden main window's module.
+                    // The tray flyout is a separate view of today: it has no shortcuts.
                     if app.agenda_only {
                         if event.keystroke.key == "escape" {
                             app.escape_topmost(window, context);
@@ -42,13 +40,14 @@ impl Render for Shell {
                     if app.picker_key(event, context) {
                         return;
                     }
+                    if app.location_key(event, window, context) {
+                        return;
+                    }
                     if app.event_menu_key(event, window, context) {
                         return;
                     }
-                    let control_k = event.keystroke.modifiers.control
-                        && event.keystroke.key == "k"
-                        && app.module == Module::Calendar;
-                    // Same guards as Ctrl+1/2: only the command bar itself may be open.
+                    let control_k = event.keystroke.modifiers.control && event.keystroke.key == "k";
+                    // Only the command bar itself may be open.
                     if control_k
                         && !app.settings_open
                         && !app.setup_locked()
@@ -81,10 +80,7 @@ impl Render for Shell {
                         && !app.settings_open
                         && app.selected.is_none()
                         && !app.text_input_focused(window, context);
-                    if free && plain && app.module == Module::Mail {
-                        app.mail_key(event, window, context);
-                    }
-                    if free && plain && app.module == Module::Calendar {
+                    if free && plain {
                         match event.keystroke.key.as_str() {
                             "d" => app.set_view(GridView::Day, context),
                             "w" => app.set_view(GridView::Week, context),
@@ -124,16 +120,10 @@ impl Render for Shell {
                 .into_any_element();
         }
 
-        let entry = modules::entry(self.module);
-        let compact = self.header_is_compact(window);
-        // Settings is a dialog over the open app, which stays drawn underneath.
-        let (sidebar_width, sidebar, header, content, overlay) = (
-            entry.sidebar_width,
-            (entry.sidebar)(self, context),
-            (entry.header)(self, compact, context),
-            (entry.content)(self, window, context),
-            (entry.overlay)(self, context),
-        );
+        // Settings is a dialog over the calendar, which stays drawn underneath.
+        let header = self.calendar_header(context);
+        let content = self.calendar_content(window, context);
+        let sidebar = self.calendar_sidebar(context);
         let column = div()
             .relative()
             .flex_1()
@@ -145,14 +135,13 @@ impl Render for Shell {
             .when(!self.sidebar_hidden, |element| {
                 element.border_l_1().border_color(rgb(palette.border))
             })
-            .child(self.view_header(header, compact, context))
-            .child(content)
-            .children(overlay);
+            .child(self.view_header(header, context))
+            .child(content);
         root = root
             .when(!self.sidebar_hidden, |root| {
                 root.child(
                     div()
-                        .w(px(sidebar_width))
+                        .w(px(crate::theme::SIDEBAR_CALENDAR_WIDTH))
                         .h_full()
                         .flex_shrink_0()
                         .flex()
@@ -163,7 +152,7 @@ impl Render for Shell {
             })
             .children(self.upcoming_panel_view(context))
             .child(column);
-        if self.selected.is_some() && !self.settings_open && self.module == Module::Calendar {
+        if self.selected.is_some() && !self.settings_open {
             if let Some(zones) = self.snap_zone_previews(window) {
                 root = root.child(zones);
             }
@@ -173,24 +162,21 @@ impl Render for Shell {
             if let Some(popover) = self.sheet_popover(window, context) {
                 root = root.child(popover);
             }
+            if let Some(places) = self.location_popover(window, context) {
+                root = root.child(places);
+            }
         }
-        if self.event_menu.is_some() && !self.settings_open && self.module == Module::Calendar {
+        if self.event_menu.is_some() && !self.settings_open {
             root = root.child(self.event_menu_view(window, context));
-        }
-        if self.mail.composing() && !self.settings_open {
-            root = root.child(self.compose_view(context));
         }
         if self.settings_open {
             root = root.child(self.settings_dialog(window, context));
         }
-        if let Some(consent) = self.consent_view(context) {
-            root = root.child(consent);
-        }
-        if self.module == Module::Calendar && !self.settings_open {
+        if !self.settings_open {
             if self.help_menu_open {
                 // The whole window: a click anywhere else closes the menu.
                 root = root.child(self.calendar_layer_backdrop(0.0, context));
-                root = root.child(self.help_menu(context));
+                root = root.child(self.help_menu(window, context));
             }
             if self.view_menu_open {
                 root = root.child(self.calendar_layer_backdrop(0.0, context));
@@ -210,11 +196,7 @@ impl Render for Shell {
             }
         }
         // Every dimmed layer leaves the header strip usable: drag and the window controls.
-        if self.settings_open
-            || self.dialog_open()
-            || self.consent.is_some()
-            || self.mail.composing()
-        {
+        if self.settings_open || self.dialog_open() {
             root = root.child(self.modal_chrome());
         }
 

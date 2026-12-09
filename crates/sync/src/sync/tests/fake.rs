@@ -63,6 +63,17 @@ impl Fake {
             .expect("a write was sent")
     }
 
+    /// The `Authorization` header of each request made to `path`, oldest first (empty when none).
+    pub(crate) fn authorizations(&self, path: &str) -> Vec<String> {
+        self.sent
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|request| request.path == path)
+            .map(|request| request.authorization.clone())
+            .collect()
+    }
+
     /// Query strings of the requests made to `path`, oldest first.
     pub(crate) fn queries(&self, path: &str) -> Vec<String> {
         self.requests
@@ -82,8 +93,23 @@ impl Drop for Fake {
     }
 }
 
-/// Answers one request per connection with the status and JSON body the handler returns.
+/// What a fake answers: JSON, or the raw bytes of a picture.
+pub(crate) enum Reply {
+    Json(u16, Value),
+    Image(u16, Vec<u8>),
+}
+
+/// Answers one request per connection; the handler returns a status and a JSON body.
 pub(crate) fn serve(handler: impl Fn(&Request) -> (u16, Value) + Send + 'static) -> Fake {
+    serve_replies(move |request| {
+        let (status, reply) = handler(request);
+
+        Reply::Json(status, reply)
+    })
+}
+
+/// Like [`serve`], and a handler may answer with the bytes of an image.
+pub(crate) fn serve_replies(handler: impl Fn(&Request) -> Reply + Send + 'static) -> Fake {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     let requests = Arc::new(Mutex::new(Vec::new()));
@@ -129,19 +155,26 @@ pub(crate) fn serve(handler: impl Fn(&Request) -> (u16, Value) + Send + 'static)
                 if_match,
                 body: String::from_utf8(body).unwrap(),
             };
-            let (status, reply) = handler(&request);
+            let reply = handler(&request);
             method_log
                 .lock()
                 .unwrap()
                 .push(format!("{} {}", request.method, request.path));
             record.lock().unwrap().push(request.clone());
             log.lock().unwrap().push((request.path, request.query));
-            let reply = reply.to_string();
+            let (status, content_type, body) = match reply {
+                Reply::Json(status, value) => {
+                    (status, "application/json", value.to_string().into_bytes())
+                }
+                Reply::Image(status, bytes) => (status, "image/png", bytes),
+            };
+            let stream = reader.get_mut();
             let _ = write!(
-                reader.get_mut(),
-                "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
-                reply.len()
+                stream,
+                "HTTP/1.1 {status} X\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
             );
+            let _ = stream.write_all(&body);
         }
     });
 

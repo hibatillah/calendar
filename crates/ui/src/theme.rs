@@ -29,9 +29,6 @@ pub const HEADER_HEIGHT: f32 = 50.0;
 pub const SIDEBAR_CALENDAR_WIDTH: f32 = 240.0;
 /// The calendar events panel docked next to the sidebar.
 pub const UPCOMING_PANEL_WIDTH: f32 = SIDEBAR_CALENDAR_WIDTH;
-pub const SIDEBAR_MAIL_WIDTH: f32 = 220.0;
-/// One-line mail row.
-pub const MAIL_ROW_HEIGHT: f32 = 38.0;
 /// One hour in the week view.
 pub const HOUR_HEIGHT: f32 = 48.0;
 /// Corner of the today chip in the mini month.
@@ -40,8 +37,6 @@ pub const RADIUS_CHIP: f32 = 7.0;
 pub const RADIUS_EVENT: f32 = 7.0;
 /// One hour in the day view.
 pub const DAY_HOUR_HEIGHT: f32 = 52.0;
-/// The mail list's fixed sender column.
-pub const SENDER_COLUMN_WIDTH: f32 = 168.0;
 
 /// Radius scale: kbd keycaps, chips and events, rows and icon buttons, buttons and fields, cards
 /// and menus, dialogs.
@@ -49,7 +44,7 @@ pub const RADIUS_XS: f32 = 5.0;
 pub const RADIUS_SM: f32 = 6.0;
 pub const RADIUS_MD: f32 = 8.0;
 pub const RADIUS_LG: f32 = 6.0;
-/// Segmented tabs, tooltips and mail avatars.
+/// Segmented tabs and tooltips.
 pub const RADIUS_SEGMENT: f32 = 7.0;
 pub const RADIUS_XL: f32 = 12.0;
 /// The Settings dialog.
@@ -79,7 +74,7 @@ pub struct Palette {
     pub track: u32,
     /// Hover fill on the background: list rows, header icon buttons, window buttons.
     pub hover: u32,
-    /// The open list row (the mail being read). Fill only.
+    /// The open list row. Fill only.
     pub selected: u32,
     pub foreground: u32,
     /// Inner card and settings group outlines.
@@ -110,9 +105,6 @@ pub struct Palette {
     pub on_today: u32,
     /// Dates of the neighbouring months in the mini month: dimmer than `muted`.
     pub faint: u32,
-    /// A calendar-invite chip in a mail row.
-    pub invite: u32,
-    pub invite_foreground: u32,
     pub warning: u32,
     pub warning_foreground: u32,
     pub warning_border: u32,
@@ -177,8 +169,6 @@ impl Palette {
             today: 0xea4f49,
             on_today: 0xffffff,
             faint: 0xb9b8b3,
-            invite: 0xfff4e6,
-            invite_foreground: 0x9a4a00,
             warning: 0xfff7ed,
             warning_foreground: 0x9a3412,
             warning_border: 0xfed7aa,
@@ -215,8 +205,6 @@ impl Palette {
             today: 0xf15550,
             on_today: 0xffffff,
             faint: 0x5b5b5b,
-            invite: 0x3a2a17,
-            invite_foreground: 0xfdba74,
             warning: 0x2a1d10,
             warning_foreground: 0xfdba74,
             warning_border: 0x4a2f14,
@@ -296,7 +284,7 @@ pub fn apply(dark: bool, context: &mut App) {
 /// account palette is stored as fixed hex values; on screen each one is replaced by the matching
 /// design token for the active theme so the blocks read like the board. The first palette entry
 /// (blue) is the design's sky, the colour of its default calendar.
-const TONES: [(u32, [f32; 3], [f32; 3]); 8] = [
+const TONES: [(u32, [f32; 3], [f32; 3]); 9] = [
     (0x51a2ff, [0.828, 0.111, 230.318], [0.746, 0.16, 232.661]),
     (0x4ade80, [0.871, 0.15, 154.449], [0.792, 0.209, 151.711]),
     (0xfb923c, [0.837, 0.128, 66.29], [0.75, 0.183, 55.934]),
@@ -305,6 +293,8 @@ const TONES: [(u32, [f32; 3], [f32; 3]); 8] = [
     (0xf472b6, [0.823, 0.12, 346.018], [0.718, 0.202, 349.761]),
     (0xfbbf24, [0.879, 0.169, 91.605], [0.828, 0.189, 84.429]),
     (0x94a3b8, [0.872, 0.01, 258.338], [0.707, 0.022, 261.325]),
+    // Google's Graphite (#e1e1e1) is near-white, so it gets a mid grey on the light theme.
+    (0xe1e1e1, [0.49, 0.0, 0.0], [0.72, 0.0, 0.0]),
 ];
 
 /// The on-screen colour of an account or event colour in the active theme; a colour outside the
@@ -360,7 +350,7 @@ pub fn event_ring(color: u32) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{Palette, event_fill, event_ring, mix, oklch, tone};
+    use super::{Palette, TONES, event_fill, event_ring, mix, oklch, tone};
 
     #[test]
     fn a_settings_note_stays_within_a_few_percent_of_the_card_fill_in_both_themes() {
@@ -428,6 +418,46 @@ mod tests {
             assert!(palette.destructive >> 16 > (palette.destructive >> 8) & 0xff);
             assert_eq!(palette.primary & 0xff, (palette.primary >> 8) & 0xff);
         }
+    }
+
+    #[test]
+    fn graphite_is_a_readable_mid_grey_in_both_themes() {
+        fn luminance(rgb: u32) -> f32 {
+            let channel = |shift: u32| {
+                let value = ((rgb >> shift) & 0xff) as f32 / 255.0;
+                if value <= 0.04045 {
+                    value / 12.92
+                } else {
+                    ((value + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
+        }
+        let contrast = |first: u32, second: u32| {
+            let (a, b) = (luminance(first), luminance(second));
+            (a.max(b) + 0.05) / (a.min(b) + 0.05)
+        };
+        let graphite = 0xe1e1e1;
+        for (name, palette, night) in [
+            ("light", Palette::light(), false),
+            ("dark", Palette::dark(), true),
+        ] {
+            let [lightness, chroma, hue] = TONES
+                .iter()
+                .find(|(color, _, _)| *color == graphite)
+                .map(|(_, light, dark)| if night { *dark } else { *light })
+                .expect("graphite has a tone");
+            let shown = oklch(lightness, chroma, hue);
+            assert!(
+                contrast(shown, palette.background) >= 3.0,
+                "{name}: {shown:06x} on {:06x}",
+                palette.background
+            );
+        }
+        assert!(
+            contrast(graphite, Palette::light().background) < 1.5,
+            "the raw colour is what vanishes on light"
+        );
     }
 
     #[test]

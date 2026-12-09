@@ -1,9 +1,8 @@
-//! The window's root view. It owns the shell (module switch, Settings page, first-launch setup) and the
-//! state of both modules; each `app/` file renders one part of it.
+//! The window's root view. It owns the shell (Settings dialog, first-launch setup) and the calendar
+//! state; each `app/` file renders one part of it.
 //!
-//! Layout follows the "Full app (rail)" canvas: no title bar; a 52 px rail with one icon per app
-//! (`modules.rs` is the registry), the open app's sidebar, then the content column whose 50 px
-//! header carries the app's controls and the window controls.
+//! Layout: no title bar; the sidebar, then the content column whose 50 px header carries the
+//! calendar's controls and the window controls.
 
 mod accounts;
 mod agenda;
@@ -12,8 +11,6 @@ mod calendar_page;
 mod chrome;
 mod colors;
 mod commands;
-mod compose;
-mod consent;
 mod controls;
 mod delete_confirm;
 mod details;
@@ -21,13 +18,10 @@ mod event_sheet;
 mod form_place;
 mod form_time;
 mod gestures;
-mod mailbox;
-mod modules;
 mod navigation;
 mod notices;
 mod overlays;
 mod preferences;
-mod reader;
 mod reminders;
 mod selection;
 mod settings;
@@ -44,12 +38,10 @@ mod working_hours;
 mod writes;
 mod zones;
 
-use crate::mail::MailState;
 use crate::service::{Handle, Model, SignInState, Snapshot, snapshot::CalendarView};
 use crate::theme::p;
 use brief_calendar::CalendarEvent;
 use brief_calendar::layout::range_layout;
-use brief_model::Module;
 use chrono::{Datelike, Duration, NaiveDate, Timelike, Utc};
 use chrono_tz::Tz;
 use controls::{button, calendar_row, nav_button, note};
@@ -80,38 +72,20 @@ pub(super) enum GridView {
 /// What the process was asked to show first; set from the command line.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Launch {
-    pub module: Module,
     /// Open Settings on this page (`general`, `google`, `accounts`, …).
     pub settings: Option<String>,
     /// Demo only: open Google access in setup mode, as the first launch does. The step follows
     /// the demo's accounts and sign-in state.
     pub setup: Option<String>,
-    /// Demo only: open the Turn on Mail step over Google access in this state: `ask`, `waiting`,
-    /// `denied` or `busy`.
-    pub consent: Option<String>,
     /// Demo only: open the calendar in this view (`day`, `week` or `month`).
     pub view: Option<String>,
     /// The tray menu's New event: the calendar with a fresh draft open.
     pub new_event: bool,
-    /// The tray menu's New message: Mail with an empty compose panel.
-    pub new_message: bool,
     pub demo: bool,
     /// Demo only: the Work account's sign-in was rejected.
     pub reconnect: bool,
     /// Demo only: no account is connected yet.
     pub empty: bool,
-    /// Demo only: Calendar accounts that have not granted Gmail.
-    pub mail_access: bool,
-    /// Demo only: open the newest message in the Mail reader.
-    pub mail_open: bool,
-    /// Demo only: open the compose panel.
-    pub mail_compose: bool,
-    /// Demo only, for reviewing Mail states: the Personal inbox, the three-pane layout, the
-    /// reader's More menu and the search bar.
-    pub mail_personal: bool,
-    pub mail_three_pane: bool,
-    pub mail_more: bool,
-    pub mail_search: bool,
     /// Demo only, for reviewing Calendar states: the month view, the details popover of the
     /// first event on the selected week's third day, its editor and the event context menu.
     pub calendar_month: bool,
@@ -123,47 +97,34 @@ pub struct Launch {
     pub calendar_panel: Option<String>,
     /// Demo only: the number of days the week view shows.
     pub calendar_days: Option<i64>,
-    /// Open this message (`gmail:<account_id>:<message_id>`) as soon as the cache lists it; set by
-    /// a clicked new-mail toast.
-    pub mail_message: Option<String>,
-}
-
-/// A draft the tray menu asked for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum DraftRequest {
-    Event,
-    Message,
 }
 
 /// Decisions that need the first real snapshot: before it the shell only has the empty start
-/// value, which would show "Connect a Google account", "No account can send mail" or the setup
-/// page to someone who is already set up.
+/// value, which would show "Connect a Google account" or the setup page to someone who is already
+/// set up.
 #[derive(Default)]
 struct Startup {
     /// Start setup when no account exists and it was not finished before.
     decide_setup: bool,
     setup_done: bool,
-    draft: Option<DraftRequest>,
+    /// The tray menu's New event: open a fresh draft.
+    new_event: bool,
 }
 
 pub struct Shell {
-    pub(crate) module: Module,
     preferences: Preferences,
     settings_open: bool,
     settings_section: String,
     /// A snapshot read from the cache has arrived.
     snapshot_loaded: bool,
     startup: Option<Startup>,
-    /// The Turn on Mail step over the Settings page, while it is open.
-    consent: Option<consent::Consent>,
     /// The "Search settings" field above the navigation.
     settings_search: Entity<InputState>,
     working_form: Option<working_hours::WorkingForm>,
     client_form: settings::ClientForm,
-    /// First launch: Google access is shown in setup mode and the rail's apps are locked until an
+    /// First launch: Google access is shown in setup mode and the calendar is locked until an
     /// account exists (`app/setup.rs`).
     setup: bool,
-    pub(crate) mail: MailState,
     demo: bool,
     snapshot: Arc<Snapshot>,
     syncing: bool,
@@ -187,7 +148,18 @@ pub struct Shell {
     multi_selected: Vec<String>,
     delete_confirm: Option<CalendarEvent>,
     pending_calendar_colors: Vec<colors::PendingCalendarColor>,
+    /// The colours shown for calendars that have no colour of their own in Brief, by calendar key;
+    /// rebuilt with every snapshot (`colors::derived_calendar_colors`).
+    derived_calendar_colors: std::collections::HashMap<String, u32>,
+    /// Calendar key to (Google's colour, shown colour) for the calendars shown in another colour
+    /// (`Shell::event_color`).
+    shown_calendar_colors: std::collections::HashMap<String, (u32, u32)>,
+    /// The decoded profile photo of each account that has one, by account id. The picture bytes are
+    /// shared with the snapshot, so an unchanged photo (`Arc::ptr_eq`) keeps its `Image`.
+    account_photos: std::collections::HashMap<String, (Arc<[u8]>, Arc<gpui::Image>)>,
     help_menu_open: bool,
+    /// The bounds of the sidebar footer's "···" button from the last frame; its menu opens beside it.
+    help_anchor: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     /// The view dropdown (Day, Week, Month) under the top bar's view button.
     view_menu_open: bool,
     /// The sidebar is folded away (Ctrl+\ or its hide button); the content takes the width.
@@ -248,7 +220,7 @@ impl Shell {
         self.select_settings_section(page, window, context);
     }
 
-    /// Ctrl+, and the rail's Settings item: opens Settings, or leaves the open page as it is.
+    /// Ctrl+, and the help menu's Settings item: opens Settings, or leaves the open page as it is.
     pub(super) fn show_settings(&mut self, window: &mut Window, context: &mut Context<Self>) {
         if !self.settings_open {
             self.open_settings("general", window, context);
@@ -257,7 +229,7 @@ impl Shell {
 
     /// An event of the tray flyout: the Calendar, out of Settings, with the event selected.
     pub fn open_event(&mut self, event: CalendarEvent, context: &mut Context<Self>) {
-        self.switch_module(Module::Calendar, context);
+        self.show_calendar(context);
         self.date = event.start.with_timezone(&self.timezone).date_naive();
         self.horizontal_fraction = 0.0;
         self.show_details(event, context);
@@ -288,14 +260,7 @@ impl Shell {
                 let finished_colors = model.update(context, |model, _| {
                     std::mem::take(&mut model.finished_calendar_colors)
                 });
-                let mail_events =
-                    model.update(context, |model, _| std::mem::take(&mut model.mail_events));
-                let consent_updates = model.update(context, |model, _| {
-                    std::mem::take(&mut model.consent_updates)
-                });
                 app.copy_model(model.read(context));
-                app.handle_mail_events(mail_events, context);
-                app.handle_consent_updates(consent_updates, context);
                 for result in finished {
                     app.finish_write(result, context);
                 }
@@ -318,9 +283,12 @@ impl Shell {
                     }
                 } else if window.is_window_active() {
                     app.handle.sync_now();
-                } else if app.floating_open() {
-                    // A dropdown does not outlive the window's focus.
-                    app.dismiss_floating(window, context);
+                } else {
+                    // A dropdown does not outlive the window's focus, nor does the place card.
+                    if app.floating_open() {
+                        app.dismiss_floating(window, context);
+                    }
+                    app.close_location_card(window, context);
                 }
             })
             .detach();
@@ -330,21 +298,17 @@ impl Shell {
         context
             .observe(&settings_search, |_, _, context| context.notify())
             .detach();
-        let mail = MailState::new(window, context, handle.clone());
 
         let mut app = Self {
-            module: Module::Calendar,
             preferences,
             settings_open: false,
             settings_section: "general".into(),
             snapshot_loaded: false,
             startup: None,
-            consent: None,
             settings_search,
             working_form: None,
             client_form,
             setup: false,
-            mail,
             demo: false,
             snapshot: Arc::default(),
             syncing: false,
@@ -364,7 +328,11 @@ impl Shell {
             multi_selected: Vec::new(),
             delete_confirm: None,
             pending_calendar_colors: Vec::new(),
+            derived_calendar_colors: Default::default(),
+            shown_calendar_colors: Default::default(),
+            account_photos: Default::default(),
             help_menu_open: false,
+            help_anchor: Default::default(),
             view_menu_open: false,
             sidebar_hidden: false,
             collapsed_accounts: Default::default(),
@@ -422,15 +390,6 @@ impl Shell {
     /// Applies the command-line request after the window exists.
     pub fn launch(&mut self, launch: &Launch, window: &mut Window, context: &mut Context<Self>) {
         self.demo = launch.demo;
-        // Mail is frozen: only the demo screens may start in it.
-        self.module = if launch.demo {
-            launch.module
-        } else {
-            Module::Calendar
-        };
-        if launch.demo {
-            self.mail.use_demo(Utc::now());
-        }
         if launch.setup.is_some() {
             self.setup = true;
             self.open_settings("google", window, context);
@@ -439,7 +398,7 @@ impl Shell {
         self.startup = Some(Startup {
             decide_setup: !launch.demo,
             setup_done: launch.demo || brief_platform::settings::Settings::load().first_run_done,
-            draft: Self::requested_draft(launch),
+            new_event: launch.new_event,
         });
         self.settle_startup(window, context);
         if launch.demo
@@ -454,65 +413,17 @@ impl Shell {
         if let Some(page) = &launch.settings {
             self.open_settings(page, window, context);
         }
-        if launch.demo
-            && let Some(stage) = &launch.consent
-        {
-            self.open_settings("google", window, context);
-            self.open_demo_consent(stage, window, context);
-        }
         if launch.demo {
-            if launch.mail_personal {
-                self.mail.scope = brief_mail::Scope::Inbox {
-                    account_id: crate::demo::PERSONAL.into(),
-                };
-            }
-            if launch.mail_three_pane {
-                self.preferences.mail_layout = preferences::MailLayout::ThreePane;
-            }
-            if launch.mail_search {
-                self.open_search(window, context);
-            }
             // The design's Team events calendar starts switched off.
             self.hidden_calendars
                 .insert(format!("{}/team", crate::demo::WORK));
             self.launch_calendar_states(launch, window, context);
         }
-        if launch.demo && launch.mail_open {
-            let newest = self
-                .mail
-                .visible("")
-                .first()
-                .map(|message| message.message_key.clone());
-            if let Some(message_key) = newest {
-                self.mail.select(&message_key, false);
-            }
-        }
-        if let Some(key) = &launch.mail_message {
-            self.module = Module::Mail;
-            self.mail.pending_open = Some(key.clone());
-            self.mail.open_pending();
-        }
-        if launch.demo && launch.mail_more && self.mail.selected.is_some() {
-            self.mail.more_open = true;
-        }
-        if launch.demo && launch.mail_compose {
-            self.open_compose(None, window, context);
-        }
         context.notify();
     }
 
-    fn requested_draft(launch: &Launch) -> Option<DraftRequest> {
-        if launch.new_event {
-            Some(DraftRequest::Event)
-        } else if launch.new_message {
-            Some(DraftRequest::Message)
-        } else {
-            None
-        }
-    }
-
     /// Applies what waited for the first real snapshot: the setup decision, then the draft the
-    /// tray menu asked for (not while the rail is locked, where nothing could be saved).
+    /// tray menu asked for (not while the calendar is locked, where nothing could be saved).
     fn settle_startup(&mut self, window: &mut Window, context: &mut Context<Self>) {
         if !self.snapshot_loaded {
             return;
@@ -527,31 +438,24 @@ impl Shell {
         if self.setup_locked() {
             return;
         }
-        match startup.draft {
-            Some(DraftRequest::Event) => self.open_new_event(window, context),
-            Some(DraftRequest::Message) => {
-                self.switch_module(Module::Mail, context);
-                self.open_compose(None, window, context);
-            }
-            None => (),
+        if startup.new_event {
+            self.open_new_event(window, context);
         }
     }
 
-    /// The tray flyout in the demo shows the sample inbox too.
-    /// Demo only: the flyout's sample mail, and it no longer closes on focus loss.
-    pub fn use_demo_mail(&mut self) {
+    /// Demo only: the flyout no longer closes on focus loss, so it can be captured.
+    pub fn use_demo(&mut self) {
         self.demo = true;
-        self.mail.use_demo(Utc::now());
     }
 
     /// New event from the tray flyout: the calendar with a fresh draft open.
     pub fn open_new_event(&mut self, window: &mut Window, context: &mut Context<Self>) {
-        self.switch_module(Module::Calendar, context);
+        self.show_calendar(context);
         self.new_event(window, context);
     }
 
-    /// A request from a later UI process: the Settings page, Mail or one message it names. Leaves
-    /// everything else as the user has it.
+    /// A request from a later UI process: a Settings page or a new event. Leaves everything else as
+    /// the user has it.
     pub fn apply_forwarded(
         &mut self,
         launch: &Launch,
@@ -561,12 +465,8 @@ impl Shell {
         if let Some(page) = &launch.settings {
             self.open_settings(page, window, context);
         }
-        if let Some(key) = &launch.mail_message {
-            self.mail.pending_open = Some(key.clone());
-            self.mail.open_pending();
-        }
-        if let Some(draft) = Self::requested_draft(launch) {
-            self.startup.get_or_insert_with(Startup::default).draft = Some(draft);
+        if launch.new_event {
+            self.startup.get_or_insert_with(Startup::default).new_event = true;
             self.settle_startup(window, context);
         }
         context.notify();
@@ -575,13 +475,14 @@ impl Shell {
     fn copy_model(&mut self, model: &Model) {
         self.snapshot_loaded = model.snapshot_loaded;
         self.snapshot = model.snapshot.clone();
+        self.refresh_derived_colors();
+        self.refresh_account_photos();
         if let Some(zone) = self.snapshot.zone {
             self.timezone = zone;
         }
         self.syncing = model.syncing;
         self.sign_in = model.sign_in.clone();
         self.store_error = model.error.clone();
-        self.mail.snapshot_changed(&self.snapshot);
         if self.snapshot_loaded {
             self.settings_section = settings::section_after_removal(
                 &self.settings_section,
@@ -606,30 +507,13 @@ impl Shell {
             .collect()
     }
 
-    pub(crate) fn switch_module(&mut self, module: Module, context: &mut Context<Self>) {
-        // Mail is frozen, and nothing opens before an account exists.
-        if module == Module::Mail || self.setup_locked() {
+    /// Brings the calendar forward: closes the Settings dialog, unless setup still needs it.
+    pub(crate) fn show_calendar(&mut self, context: &mut Context<Self>) {
+        if self.setup_locked() {
             return;
         }
         if self.settings_open {
-            self.close_settings();
-            context.notify();
-        }
-        if self.module != module {
-            self.module = module;
-            let remembered = match module {
-                Module::Calendar => preferences::StartModule::Calendar,
-                Module::Mail => preferences::StartModule::Mail,
-            };
-            if self.preferences.last_module != remembered && !self.demo {
-                self.preferences.last_module = remembered;
-                self.preferences.save();
-            }
-            self.selected = None;
-            self.sheet = None;
-            self.event_menu = None;
-            self.reset_overlays();
-            tracing::info!(action = "module_switched", module = module.label());
+            self.close_settings(context);
             context.notify();
         }
     }
@@ -637,8 +521,6 @@ impl Shell {
 
 #[cfg(all(test, feature = "ui-tests"))]
 mod chrome_tests;
-#[cfg(all(test, feature = "ui-tests"))]
-mod mail_tests;
 #[cfg(all(test, feature = "ui-tests"))]
 mod panel_tests;
 #[cfg(all(test, feature = "ui-tests"))]

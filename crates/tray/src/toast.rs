@@ -8,25 +8,11 @@ use crate::reminders::DueReminder;
 
 /// The id the shortcut, the process and the toasts share.
 pub const APP_USER_MODEL_ID: &str = "app.brief.Brief";
-/// At most this many new messages get a toast of their own; more are summarised in one.
-const INDIVIDUAL_MAIL_TOASTS: usize = 3;
-/// Launch argument of a toast that opens a message in the UI process.
-pub const OPEN_MESSAGE_ARGUMENT: &str = "--mail-message=";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ToastContent {
     pub title: String,
     pub body: String,
-    /// Passed to the UI process when the toast is clicked; empty opens the window.
-    pub launch: String,
-}
-
-/// One new Inbox message as the toast needs it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NewMessage {
-    pub message_key: String,
-    pub from: String,
-    pub subject: String,
 }
 
 /// The toast for one event reminder: the title, then the start time and place.
@@ -48,38 +34,7 @@ where
             reminder.title.clone()
         },
         body,
-        launch: String::new(),
     }
-}
-
-/// One toast per message up to three; beyond that a single summary, so a burst of mail is not a
-/// wall of notifications. Sender and subject only, never the text of the message.
-pub fn mail_toasts(messages: &[NewMessage]) -> Vec<ToastContent> {
-    if messages.len() <= INDIVIDUAL_MAIL_TOASTS {
-        return messages
-            .iter()
-            .map(|message| ToastContent {
-                title: message.from.clone(),
-                body: message.subject.clone(),
-                launch: format!("{OPEN_MESSAGE_ARGUMENT}{}", message.message_key),
-            })
-            .collect();
-    }
-    let latest = &messages[0];
-
-    vec![ToastContent {
-        title: format!("{} new messages", messages.len()),
-        body: format!("Latest: {} · {}", latest.from, latest.subject),
-        launch: "--mail".into(),
-    }]
-}
-
-/// Whether `argument` is one of the launch arguments this tray hands to the UI process.
-pub fn is_launch_argument(argument: &str) -> bool {
-    argument == "--mail"
-        || argument
-            .strip_prefix(OPEN_MESSAGE_ARGUMENT)
-            .is_some_and(|key| !key.is_empty() && !key.contains(char::is_whitespace))
 }
 
 fn escape(text: &str) -> String {
@@ -100,11 +55,10 @@ fn escape(text: &str) -> String {
     escaped
 }
 
-/// The toast XML: a title and one body line. `launch` is delivered to the click handler.
+/// The toast XML: a title and one body line.
 pub fn toast_xml(content: &ToastContent) -> String {
     format!(
-        r#"<toast launch="{}"><visual><binding template="ToastGeneric"><text hint-maxLines="1">{}</text><text hint-maxLines="2">{}</text></binding></visual></toast>"#,
-        escape(&content.launch),
+        r#"<toast><visual><binding template="ToastGeneric"><text hint-maxLines="1">{}</text><text hint-maxLines="2">{}</text></binding></visual></toast>"#,
         escape(&content.title),
         escape(&content.body)
     )
@@ -115,11 +69,11 @@ pub use windows_backend::{init_identity, show};
 
 #[cfg(windows)]
 mod windows_backend {
-    use super::{APP_USER_MODEL_ID, ToastContent, is_launch_argument, toast_xml};
+    use super::{APP_USER_MODEL_ID, ToastContent, toast_xml};
     use windows::{
         Data::Xml::Dom::XmlDocument,
         Foundation::TypedEventHandler,
-        UI::Notifications::{ToastActivatedEventArgs, ToastNotification, ToastNotificationManager},
+        UI::Notifications::{ToastNotification, ToastNotificationManager},
         Win32::{
             Foundation::ERROR_SUCCESS,
             System::{
@@ -128,7 +82,7 @@ mod windows_backend {
             },
             UI::Shell::SetCurrentProcessExplicitAppUserModelID,
         },
-        core::{HSTRING, IInspectable, Interface, PCWSTR, Result, w},
+        core::{HSTRING, IInspectable, PCWSTR, Result, w},
     };
 
     /// Names this process for the shell and registers the display name Windows shows on toasts.
@@ -177,7 +131,7 @@ mod windows_backend {
     }
 
     /// Shows one toast; false when Windows refused it. `open_ui` runs on a Windows thread-pool
-    /// thread when the user clicks it, with the toast's launch argument (none for the window).
+    /// thread when the user clicks it.
     pub fn show(content: &ToastContent, open_ui: fn(Option<&str>)) -> bool {
         match try_show(content, open_ui) {
             Ok(()) => true,
@@ -197,15 +151,9 @@ mod windows_backend {
         let toast = ToastNotification::CreateToastNotification(&document)?;
         toast.Activated(&TypedEventHandler::new(
             move |_: windows::core::Ref<'_, ToastNotification>,
-                  arguments: windows::core::Ref<'_, IInspectable>| {
-                let launch = arguments
-                    .as_ref()
-                    .and_then(|arguments| arguments.cast::<ToastActivatedEventArgs>().ok())
-                    .and_then(|arguments| arguments.Arguments().ok())
-                    .map(|launch| launch.to_string())
-                    .unwrap_or_default();
-                // Only the arguments this tray itself writes reach the UI process.
-                open_ui(is_launch_argument(&launch).then_some(launch.as_str()));
+                  _: windows::core::Ref<'_, IInspectable>| {
+                // A click only brings the window forward.
+                open_ui(None);
                 Ok(())
             },
         ))?;
@@ -230,14 +178,6 @@ mod tests {
         }
     }
 
-    fn message(index: usize) -> NewMessage {
-        NewMessage {
-            message_key: format!("gmail:account:{index}"),
-            from: format!("Sender {index}"),
-            subject: format!("Subject {index}"),
-        }
-    }
-
     #[test]
     fn a_reminder_names_the_start_in_the_display_zone_and_the_place() {
         let zone = chrono::FixedOffset::east_opt(7 * 3600).unwrap();
@@ -245,7 +185,6 @@ mod tests {
         let toast = reminder_toast(&reminder("Planning", " Room 4 "), &zone);
         assert_eq!(toast.title, "Planning");
         assert_eq!(toast.body, "Starts at 17:30 · Room 4");
-        assert_eq!(toast.launch, "");
         assert_eq!(reminder_toast(&reminder("", ""), &Utc).title, "(No title)");
         assert_eq!(
             reminder_toast(&reminder("x", ""), &Utc).body,
@@ -254,48 +193,15 @@ mod tests {
     }
 
     #[test]
-    fn a_few_new_messages_get_their_own_toasts_and_a_burst_one_summary() {
-        let few: Vec<_> = (1..=3).map(message).collect();
-        let toasts = mail_toasts(&few);
-        assert_eq!(toasts.len(), 3);
-        assert_eq!(toasts[0].title, "Sender 1");
-        assert_eq!(toasts[0].body, "Subject 1");
-        assert_eq!(toasts[0].launch, "--mail-message=gmail:account:1");
-
-        let burst: Vec<_> = (1..=7).map(message).collect();
-        let toasts = mail_toasts(&burst);
-        assert_eq!(toasts.len(), 1);
-        assert_eq!(toasts[0].title, "7 new messages");
-        assert_eq!(toasts[0].launch, "--mail");
-        assert!(mail_toasts(&[]).is_empty());
-    }
-
-    #[test]
     fn toast_text_cannot_break_out_of_the_xml() {
         let xml = toast_xml(&ToastContent {
             title: "A & B <script>".into(),
             body: "say \"hi\"\u{7}".into(),
-            launch: "--mail-message=x\"y".into(),
         });
 
         assert!(xml.contains("A &amp; B &lt;script&gt;"));
         assert!(xml.contains("say &quot;hi&quot;<"));
-        assert!(xml.contains(r#"launch="--mail-message=x&quot;y""#));
+        assert!(!xml.contains("launch"));
         assert!(!xml.contains('\u{7}'));
-    }
-
-    #[test]
-    fn only_the_tray_s_own_launch_arguments_open_the_ui() {
-        assert!(is_launch_argument("--mail"));
-        assert!(is_launch_argument("--mail-message=gmail:account:abc"));
-        for rejected in [
-            "",
-            "--mail-message=",
-            "--mail-message=a b",
-            "--settings",
-            "C:\\evil.exe",
-        ] {
-            assert!(!is_launch_argument(rejected), "{rejected}");
-        }
     }
 }

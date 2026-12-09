@@ -32,6 +32,7 @@ pub(super) enum Picker {
     Calendar,
     Availability,
     Visibility,
+    Reminders,
     Menu,
 }
 
@@ -63,6 +64,7 @@ pub(super) enum PickerAction {
     Calendar(String),
     Availability(Availability),
     Visibility(Visibility),
+    Reminder(u32),
     Duplicate,
     Delete,
     None,
@@ -477,6 +479,31 @@ impl Shell {
                     row
                 })
                 .collect(),
+            Picker::Reminders => {
+                let shown = self.form_reminder_minutes(&sheet.reminders, &sheet.calendar_key);
+                let full = self.form_reminder_room(sheet) == 0;
+
+                super::reminders::REMINDER_PRESETS
+                    .into_iter()
+                    .map(|minutes| {
+                        let added = shown.contains(&minutes);
+                        let mut row = PickerRow::new(
+                            format!("reminder-preset-{minutes}"),
+                            super::reminders::reminder_label(minutes),
+                            PickerAction::Reminder(minutes),
+                        );
+                        row.checked = added;
+                        row.off = if added {
+                            Some("Already added")
+                        } else if full {
+                            Some("An event can have at most 5 reminders")
+                        } else {
+                            None
+                        };
+                        row
+                    })
+                    .collect()
+            }
             Picker::Menu => {
                 let draft = sheet.create;
                 let off = |mut row: PickerRow, reason: &'static str| {
@@ -739,6 +766,7 @@ impl Shell {
                     sheet.extras.visibility = value;
                 }
             }
+            PickerAction::Reminder(minutes) => self.add_form_reminder(minutes, context),
             PickerAction::Duplicate => {
                 let event = self.sheet.as_ref().map(|sheet| sheet.base.clone());
                 self.close_picker(context);
@@ -1204,6 +1232,96 @@ pub(super) fn guest_suggestions(
         .take(5)
         .map(|guest| (guest.email.clone(), guest.display_name.clone()))
         .collect()
+}
+
+impl Shell {
+    /// The places the location card lists: empty unless the field is focused, no list card is open
+    /// and the event can be edited.
+    pub(super) fn location_places(&self, window: &Window, context: &App) -> Vec<String> {
+        let Some(sheet) = &self.sheet else {
+            return Vec::new();
+        };
+        if sheet.extras.picker.is_some()
+            || !(sheet.create || self.can_write(&sheet.base))
+            || !sheet
+                .location
+                .read(context)
+                .focus_handle(context)
+                .is_focused(window)
+        {
+            return Vec::new();
+        }
+        let typed = sheet.location.read(context).value().to_string();
+
+        location_suggestions(self, sheet, &typed)
+    }
+
+    /// Closes the location card by taking the focus off its field; true when it was open.
+    pub(super) fn close_location_card(
+        &mut self,
+        window: &mut Window,
+        context: &mut Context<Self>,
+    ) -> bool {
+        if self.location_places(window, context).is_empty() {
+            return false;
+        }
+        if let Some(sheet) = &mut self.sheet {
+            sheet.location_navigated = false;
+            sheet.location_index = 0;
+        }
+        self.focus.focus(window, context);
+        context.notify();
+
+        true
+    }
+
+    /// Up and Down move the highlight of the open location card; true when the key was used.
+    pub(super) fn location_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &Window,
+        context: &mut Context<Self>,
+    ) -> bool {
+        let key = event.keystroke.key.as_str();
+        if !matches!(key, "up" | "down") {
+            return false;
+        }
+        let count = self.location_places(window, context).len();
+        let Some(sheet) = self.sheet.as_mut().filter(|_| count > 0) else {
+            return false;
+        };
+        sheet.location_index = match (sheet.location_navigated, key) {
+            (false, _) => 0,
+            (true, "down") => (sheet.location_index + 1).min(count - 1),
+            (true, _) => sheet.location_index.saturating_sub(1),
+        };
+        sheet.location_navigated = true;
+        context.notify();
+
+        true
+    }
+
+    /// Enter after the arrows picked the highlighted place: true when it did, so Enter does not
+    /// also save.
+    pub(super) fn location_enter(
+        &mut self,
+        window: &mut Window,
+        context: &mut Context<Self>,
+    ) -> bool {
+        let places = self.location_places(window, context);
+        let Some(sheet) = self.sheet.as_mut() else {
+            return false;
+        };
+        if !sheet.location_navigated || places.is_empty() {
+            return false;
+        }
+        let chosen = places[sheet.location_index.min(places.len() - 1)].clone();
+        sheet.location_navigated = false;
+        sheet.location_index = 0;
+        self.use_location(chosen, window, context);
+
+        true
+    }
 }
 
 /// The places under the location field for what is typed.

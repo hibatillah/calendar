@@ -141,9 +141,14 @@ pub(super) fn spring(seconds: f32) -> f32 {
 }
 
 /// The card's top-left corner so that it is beside `anchor`: to its right when it fits, else to
-/// its left, else on the side with more room, pushed inside the window. Never above `TOP_INSET`
-/// or below the window.
-pub(super) fn beside(anchor: AnchorRect, card: (f32, f32), viewport: (f32, f32)) -> (f32, f32) {
+/// its left, else on the side with more room, pushed inside the window. Vertically it stays
+/// inside `area` (the time grid), never over the day header above it or below the grid.
+pub(super) fn beside(
+    anchor: AnchorRect,
+    card: (f32, f32),
+    viewport: (f32, f32),
+    area: AnchorRect,
+) -> (f32, f32) {
     let (width, height) = card;
     let right_room = viewport.0 - MARGIN - (anchor.right + GAP);
     let left_room = anchor.left - GAP - MARGIN;
@@ -156,7 +161,7 @@ pub(super) fn beside(anchor: AnchorRect, card: (f32, f32), viewport: (f32, f32))
     } else {
         MARGIN
     };
-    let top = anchor.top.min(viewport.1 - MARGIN - height).max(TOP_INSET);
+    let top = anchor.top.min(area.bottom - height).max(area.top);
 
     (
         left.clamp(MARGIN, (viewport.0 - MARGIN - width).max(MARGIN)),
@@ -191,7 +196,7 @@ pub(super) fn follow(
 impl Shell {
     /// The time grid's rectangle and the width of its gutter; in the month view (no time grid)
     /// the content column below the header and the weekday row.
-    fn zone_area(&self, viewport: (f32, f32)) -> (AnchorRect, f32) {
+    pub(super) fn zone_area(&self, viewport: (f32, f32)) -> (AnchorRect, f32) {
         let bounds = self.scroll.bounds();
         if self.view != GridView::Month && f32::from(bounds.size.height) > 0.0 {
             return (
@@ -205,10 +210,14 @@ impl Shell {
             );
         }
 
+        // The banners above the weekday row push the grid down by their estimated height, the
+        // same estimate the month grid uses to size its rows.
+        let banners = self.banner_rows_height(viewport.0 - self.sidebar_width());
+
         (
             AnchorRect {
                 left: self.sidebar_width(),
-                top: HEADER_HEIGHT + 30.0,
+                top: HEADER_HEIGHT + banners + 30.0,
                 right: viewport.0,
                 bottom: viewport.1,
             },
@@ -329,11 +338,12 @@ impl Shell {
                     },
                     card,
                     viewport,
+                    self.zone_area(viewport).0,
                 ),
                 None => match self.estimated_anchor(viewport) {
                     // The block has not reported its bounds yet (the first frame): where the
                     // layout puts it, so the sheet opens at its final place.
-                    Some(block) => beside(block, card, viewport),
+                    Some(block) => beside(block, card, viewport, self.zone_area(viewport).0),
                     None => {
                         let zone = self.dock_zone(Side::Right, viewport);
                         (zone.left, zone.top)
@@ -374,7 +384,8 @@ impl Shell {
         (
             FORM_WIDTH,
             if measured > 0.0 {
-                measured
+                // The report comes from inside the card's 1 px border.
+                measured + 2.0
             } else {
                 estimate_height
             },
@@ -466,6 +477,13 @@ mod tests {
         bottom: 600.0,
     };
 
+    const AREA: AnchorRect = AnchorRect {
+        left: 241.0,
+        top: 80.0,
+        right: 960.0,
+        bottom: 600.0,
+    };
+
     fn block(left: f32, top: f32) -> AnchorRect {
         AnchorRect {
             left,
@@ -478,29 +496,29 @@ mod tests {
     #[test]
     fn the_form_goes_to_the_right_of_the_event_and_never_covers_it() {
         let anchor = block(300.0, 200.0);
-        let (left, top) = beside(anchor, CARD, VIEWPORT);
+        let (left, top) = beside(anchor, CARD, VIEWPORT, AREA);
         assert_eq!(left, anchor.right + GAP);
-        assert_eq!(top, 188.0);
+        assert_eq!(top, 200.0);
         assert!(left >= anchor.right);
     }
 
     #[test]
     fn without_room_on_the_right_it_goes_to_the_left() {
         let anchor = block(700.0, 100.0);
-        let (left, _) = beside(anchor, CARD, VIEWPORT);
+        let (left, _) = beside(anchor, CARD, VIEWPORT, AREA);
         assert_eq!(left, anchor.left - GAP - FORM_WIDTH);
         assert!(left + FORM_WIDTH <= anchor.left);
     }
 
     #[test]
     fn it_stays_inside_the_window_and_under_the_top_bar() {
-        let (left, top) = beside(block(300.0, 580.0), CARD, VIEWPORT);
-        assert!(top + CARD.1 <= VIEWPORT.1 - MARGIN + 0.1);
+        let (left, top) = beside(block(300.0, 580.0), CARD, VIEWPORT, AREA);
+        assert!(top + CARD.1 <= AREA.bottom + 0.1);
         assert!(left + CARD.0 <= VIEWPORT.0 - MARGIN + 0.1);
-        let (_, top) = beside(block(300.0, 0.0), CARD, VIEWPORT);
-        assert_eq!(top, TOP_INSET);
+        let (_, top) = beside(block(300.0, 0.0), CARD, VIEWPORT, AREA);
+        assert_eq!(top, AREA.top, "never over the day header");
         // Neither side fits: the side with more room, pushed inside.
-        let (left, _) = beside(block(250.0, 100.0), CARD, VIEWPORT);
+        let (left, _) = beside(block(250.0, 100.0), CARD, VIEWPORT, AREA);
         assert!(left >= MARGIN && left + FORM_WIDTH <= VIEWPORT.0 - MARGIN + 0.1);
     }
 

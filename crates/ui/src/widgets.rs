@@ -26,23 +26,6 @@ fn interactive(id: impl Into<ElementId>) -> Stateful<Div> {
         .cursor_pointer()
 }
 
-/// Like [`icon_button`] with the glyph in `color`, for a toggled state such as a starred message.
-pub fn icon_button_tinted(
-    id: impl Into<ElementId>,
-    path: &'static str,
-    color: u32,
-) -> Stateful<Div> {
-    interactive(id)
-        .size(px(CONTROL_HEIGHT))
-        .flex_shrink_0()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(RADIUS_LG))
-        .hover(|style| style.bg(rgb(p().hover)))
-        .child(icon(path, 15.0, color))
-}
-
 /// The content of a tooltip: one short line on the primary surface, shortcut in mono.
 struct Tip(SharedString);
 
@@ -205,7 +188,7 @@ fn nav_label(id: &str) -> &'static str {
         "month-prev" => "Previous month",
         "month-next" => "Next month",
         "add-settings-account" => "Add Google account",
-        "close-editor" | "compose-close" | "mail-notice-dismiss" => "Close",
+        "close-editor" => "Close",
         "agenda-open-icon" => "Open Brief",
         "sheet-more" => "More",
         "sheet-panel" => "Not available yet",
@@ -390,20 +373,6 @@ pub fn switch(on: bool) -> Div {
         .relative()
 }
 
-pub fn chip(text: impl Into<SharedString>) -> Div {
-    div()
-        .h(px(20.0))
-        .px_2()
-        .flex()
-        .items_center()
-        .flex_shrink_0()
-        .rounded(px(RADIUS_SM))
-        .bg(rgb(p().sidebar_selected))
-        .text_size(px(11.0))
-        .text_color(rgb(p().muted))
-        .child(text.into())
-}
-
 /// Keycap for shortcut hints: Geist Mono 10.5 in a 1 px ring.
 pub fn kbd(text: impl Into<SharedString>) -> Div {
     div()
@@ -424,91 +393,11 @@ pub fn kbd(text: impl Into<SharedString>) -> Div {
         .child(text.into())
 }
 
-/// Neutral grey at `alpha`: the keycap fill on a primary button, whichever way it is inverted.
-fn rgba_gray(alpha: f32) -> Hsla {
-    hsla(0.0, 0.0, 0.5, alpha)
-}
-
-/// Keycap on a primary button (a shortcut hint inside Send or New message).
-pub fn kbd_on_primary(text: impl Into<SharedString>) -> Div {
-    let palette = p();
-    div()
-        .h(px(18.0))
-        .min_w(px(18.0))
-        .px(px(5.0))
-        .flex()
-        .items_center()
-        .justify_center()
-        .flex_shrink_0()
-        .rounded(px(RADIUS_XS))
-        .bg(rgba_gray(0.28))
-        .font_family(crate::fonts::MONO)
-        .font_weight(FontWeight::MEDIUM)
-        .text_size(px(10.5))
-        .text_color(rgb(palette.on_primary))
-        .child(text.into())
-}
-
 /// Accent at 10 % (15 % on dark): the selected row of a list.
 pub fn accent_subtle() -> Hsla {
     rgb(p().accent)
         .opacity(if p().dark { 0.15 } else { 0.10 })
         .into()
-}
-
-pub fn empty_state(
-    icon_path: &'static str,
-    title: impl Into<SharedString>,
-    detail: Option<SharedString>,
-) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .items_center()
-        .gap(px(12.0))
-        .max_w(px(360.0))
-        .text_center()
-        .child(
-            div()
-                .size(px(44.0))
-                .rounded(px(crate::theme::RADIUS_XL))
-                .bg(rgb(p().hover))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(icon(icon_path, 22.0, p().muted)),
-        )
-        .child(
-            div()
-                .text_size(px(16.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(p().foreground))
-                .child(title.into()),
-        )
-        .when_some(detail, |element, detail| {
-            element.child(
-                div()
-                    .text_size(px(13.0))
-                    .text_color(rgb(p().muted))
-                    .child(detail),
-            )
-        })
-}
-
-/// A rounded tile with one letter: sender icons, account marks and avatars.
-pub fn tile(color: u32, letter: impl Into<SharedString>, size: f32) -> Div {
-    div()
-        .size(px(size))
-        .flex_shrink_0()
-        .rounded(px(size * 0.28))
-        .bg(rgb(color))
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_size(px(size * 0.45))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(0xffffff))
-        .child(letter.into())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -676,18 +565,6 @@ pub fn card() -> Div {
 pub fn muted_text(text: impl Into<SharedString>) -> Div {
     div()
         .text_size(px(12.0))
-        .text_color(rgb(p().muted))
-        .child(text.into())
-}
-
-/// Eyebrow label above a group of rows.
-pub fn eyebrow(text: impl Into<SharedString>) -> Div {
-    div()
-        .mt_4()
-        .mb_1()
-        .text_size(px(11.0))
-        .font_family(crate::fonts::MONO)
-        .font_weight(FontWeight::MEDIUM)
         .text_color(rgb(p().muted))
         .child(text.into())
 }
@@ -895,14 +772,4 @@ pub fn field_shell(
         .text_size(px(13.0))
         .focus(|style| style.border_color(rgb(p().accent)))
         .child(div().w_full().child(input))
-}
-
-/// Keeps a scrolled overlay's wheel and presses away from the content below it.
-pub fn isolate(element: Stateful<Div>) -> Stateful<Div> {
-    element
-        .occlude()
-        .on_scroll(|_, _, context| context.stop_propagation())
-        .on_mouse_down(MouseButton::Left, |_, _, context| {
-            context.stop_propagation()
-        })
 }

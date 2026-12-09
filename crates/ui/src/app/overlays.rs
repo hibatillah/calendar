@@ -8,7 +8,6 @@ use super::*;
 use crate::service::snapshot::split_calendar_key;
 use crate::theme::{RADIUS_LG, RADIUS_MD, RADIUS_XL, scrim};
 use crate::widgets::{disabled_because, icon, kbd, menu, menu_item, menu_item_icon, tip};
-use brief_model::EVENT_COLORS;
 use gpui_kit::component::input::InputEvent;
 
 const COMMAND_BAR_WIDTH: f32 = 560.0;
@@ -16,6 +15,33 @@ const COMMAND_ROW_HEIGHT: f32 = 32.0;
 const SHORTCUTS_WIDTH: f32 = 520.0;
 const DAY_COUNT_WIDTH: f32 = 96.0;
 const CALENDAR_MENU_WIDTH: f32 = 264.0;
+const HELP_MENU_WIDTH: f32 = 224.0;
+/// Three 30 px rows, 5 px padding and the 1 px border.
+const HELP_MENU_HEIGHT: f32 = 102.0;
+/// Space between the "···" button and its menu, and the least left to the window edge.
+const HELP_MENU_GAP: f32 = 6.0;
+const HELP_MENU_MARGIN: f32 = 8.0;
+
+/// Where the help menu goes: to the right of its button (`left, top, right, bottom`) with its top
+/// edge on the button's top, kept inside the window. The footer button sits at the window's
+/// bottom, so a menu taller than the room below flips up and ends on the button's bottom edge.
+pub(super) fn help_menu_origin(
+    button: (f32, f32, f32, f32),
+    menu: (f32, f32),
+    viewport: (f32, f32),
+) -> (f32, f32) {
+    let (_, top, right, bottom) = button;
+    let fits_below = top + menu.1 <= viewport.1 - HELP_MENU_MARGIN;
+    let y = if fits_below { top } else { bottom - menu.1 };
+
+    (
+        (right + HELP_MENU_GAP)
+            .min(viewport.0 - menu.0 - HELP_MENU_MARGIN)
+            .max(HELP_MENU_MARGIN),
+        y.min(viewport.1 - menu.1 - HELP_MENU_MARGIN)
+            .max(HELP_MENU_MARGIN),
+    )
+}
 
 /// Shortcuts by group, as the dialog lists them.
 const SHORTCUT_GROUPS: [(&str, &[(&str, &str)]); 3] = [
@@ -35,8 +61,6 @@ const SHORTCUT_GROUPS: [(&str, &[(&str, &str)]); 3] = [
         "Anywhere",
         &[
             ("Ctrl K", "Command bar"),
-            ("Ctrl 1", "Calendar"),
-            ("Ctrl 2", "Mail"),
             ("Ctrl ,", "Settings"),
             ("?", "Keyboard shortcuts"),
             ("Esc", "Close the open card"),
@@ -89,22 +113,53 @@ impl Shell {
         self.view_menu_open = false;
     }
 
-    /// Closes every shell overlay and the calendar's transient state, so none survives a change
-    /// of app.
-    pub(super) fn reset_overlays(&mut self) {
-        self.close_calendar_layers();
-        self.calendar_menu = None;
-        self.delete_confirm = None;
-        self.command_bar = None;
-        self.shortcuts_open = false;
-        self.multi_selected.clear();
-        self.hover_slot = None;
-        self.gesture = None;
-    }
-
     /// Whether the command bar or the shortcuts dialog is open over the window.
     pub(super) fn dialog_open(&self) -> bool {
         self.command_bar.is_some() || self.shortcuts_open || self.delete_confirm.is_some()
+    }
+
+    /// Escape undoes one layer, the topmost: the agenda popup, a dialog, a floating layer, a
+    /// picker, Settings, the event menu, a drag, the multi-selection, then the event sheet.
+    pub(super) fn escape_topmost(&mut self, window: &mut Window, context: &mut Context<Self>) {
+        if self.agenda_only {
+            return window.remove_window();
+        }
+        if self.command_bar.is_some() {
+            return self.close_command_bar(window, context);
+        }
+        if self.delete_confirm.is_some() {
+            return self.close_delete_confirm(window, context);
+        }
+        if self.shortcuts_open {
+            self.shortcuts_open = false;
+            self.focus.focus(window, context);
+            return context.notify();
+        }
+        if self.calendar_menu.is_some() || self.calendar_layer_open() {
+            return self.dismiss_floating(window, context);
+        }
+        if self.picker_open() {
+            self.close_picker(context);
+            return;
+        }
+        if self.close_location_card(window, context) {
+            return;
+        }
+
+        if self.settings_open {
+            self.leave_settings(window, context);
+        } else if self.event_menu.is_some() {
+            self.event_menu = None;
+        } else if self.gesture.is_some() {
+            self.gesture = None;
+        } else if !self.multi_selected.is_empty() {
+            // After every dialog and menu above.
+            self.multi_selected.clear();
+        } else if self.selected.is_some() || self.sheet.is_some() {
+            self.close_sheet();
+        }
+        self.focus.focus(window, context);
+        context.notify();
     }
 
     pub(super) fn open_command_bar(&mut self, window: &mut Window, context: &mut Context<Self>) {
@@ -418,13 +473,36 @@ impl Shell {
     }
 
     /// The help menu above the sidebar's help button: the command bar and the keyboard shortcuts.
-    pub(super) fn help_menu(&self, context: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn help_menu(
+        &self,
+        window: &Window,
+        context: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let viewport = (
+            f32::from(window.viewport_size().width),
+            f32::from(window.viewport_size().height),
+        );
+        // Before the button has reported its bounds: where the footer lays it out.
+        let button = self.help_anchor.get().map_or(
+            (10.0, viewport.1 - 38.0, 38.0, viewport.1 - 10.0),
+            |bounds| {
+                (
+                    f32::from(bounds.left()),
+                    f32::from(bounds.top()),
+                    f32::from(bounds.right()),
+                    f32::from(bounds.bottom()),
+                )
+            },
+        );
+        let (left, top) = help_menu_origin(button, (HELP_MENU_WIDTH, HELP_MENU_HEIGHT), viewport);
+
         menu()
             .id("help-menu")
+            .debug_selector(|| "help-menu".into())
             .absolute()
-            .left(px(42.0))
-            .bottom(px(44.0))
-            .w(px(224.0))
+            .left(px(left))
+            .top(px(top))
+            .w(px(HELP_MENU_WIDTH))
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, context| {
                 context.stop_propagation()
@@ -735,7 +813,7 @@ impl Shell {
                                     .flex()
                                     .flex_wrap()
                                     .gap(px(6.0))
-                                    .children(EVENT_COLORS.iter().map(|color| {
+                                    .children(super::colors::palette_colors().map(|color| {
                                         let key = color_key.clone();
                                         let rgb_value = color.rgb;
 
@@ -981,7 +1059,22 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::super::navigation::{DAY_VIEW_DAY_LIMITS, WEEK_DAY_LIMITS};
+    use super::help_menu_origin;
     use core::prelude::v1::test;
+
+    #[test]
+    fn the_help_menu_opens_to_the_right_of_its_button_inside_the_window() {
+        let menu = (224.0, 102.0);
+        // Room below: the top edges line up and the menu starts just right of the button.
+        let (left, top) = help_menu_origin((10.0, 100.0, 38.0, 128.0), menu, (960.0, 600.0));
+        assert_eq!((left, top), (44.0, 100.0));
+        // The footer button: the menu flips up and ends on the button's bottom edge.
+        let (_, top) = help_menu_origin((10.0, 562.0, 38.0, 590.0), menu, (960.0, 600.0));
+        assert_eq!(top + menu.1, 590.0);
+        // Never outside the window, however small.
+        let (left, top) = help_menu_origin((900.0, 20.0, 928.0, 48.0), menu, (960.0, 600.0));
+        assert!(left + menu.0 <= 960.0 && top >= 8.0);
+    }
 
     #[test]
     fn the_limits_of_each_view() {

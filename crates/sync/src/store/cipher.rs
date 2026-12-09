@@ -4,7 +4,7 @@
 //!
 //! The key is 32 random bytes protected by DPAPI and stored beside the database
 //! (`brief_platform::key`). The cache can be fetched from Google again, but it also holds the write
-//! and send journals, so no file is ever deleted because this build cannot read it:
+//! journal, so no file is ever deleted because this build cannot read it:
 //!
 //! - a file that is unreadable and has no key beside it (damaged), or whose key cannot be
 //!   unprotected (another Windows account), is renamed to `calendar.db.unreadable` (and the key to

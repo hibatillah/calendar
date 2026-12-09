@@ -213,7 +213,7 @@ impl Shell {
         if self.sidebar_hidden {
             return 0.0;
         }
-        modules::entry(Module::Calendar).sidebar_width
+        crate::theme::SIDEBAR_CALENDAR_WIDTH
             + 1.0
             + if self.upcoming_panel.is_some() {
                 crate::theme::UPCOMING_PANEL_WIDTH + 1.0

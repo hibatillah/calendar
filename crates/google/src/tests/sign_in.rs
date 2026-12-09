@@ -64,6 +64,8 @@ fn loopback_sign_in_uses_pkce_ignores_wrong_state_and_is_one_use() {
     assert_eq!(signed_in.credentials.account.account_id, "subject-1");
     assert_eq!(signed_in.credentials.refresh_token, "refresh-1");
     assert!(!signed_in.already_connected);
+    // The fake's userinfo names a picture on another host: not kept, and it says nothing.
+    assert!(signed_in.credentials.account.picture.is_empty() && !signed_in.picture_known);
     assert!(signed_in.credentials.permissions().write_events);
     assert!(signed_in.access_token.is_fresh());
 
@@ -249,4 +251,39 @@ fn refresh_revoke_and_rejected_grants() {
         query_value(&fake.last().body, "token").as_deref(),
         Some("good")
     );
+}
+
+#[test]
+fn consent_asks_for_calendar_scopes_only_and_leaves_earlier_grants_alone() {
+    let fake = token_server();
+    let google = google(&fake);
+
+    for sign_in in [
+        google.begin_sign_in().unwrap(),
+        google
+            .begin_reconnect("subject-1", "a@example.com")
+            .unwrap(),
+    ] {
+        let url = sign_in.authorization_url().to_owned();
+        let scope = authorization(&url, "scope");
+        assert!(
+            !scope.contains("gmail") && !scope.contains("mail.google"),
+            "{scope}"
+        );
+        let granted: Vec<&str> = scope.split(' ').collect();
+        for expected in [
+            "openid",
+            "email",
+            "profile",
+            "https://www.googleapis.com/auth/calendar.calendarlist",
+            "https://www.googleapis.com/auth/calendar.events",
+        ] {
+            assert!(
+                granted.contains(&expected),
+                "{expected} missing from {scope}"
+            );
+        }
+        // Asking Google to merge earlier grants would pull a Gmail grant of an old account back in.
+        assert!(!url.contains("include_granted_scopes"));
+    }
 }

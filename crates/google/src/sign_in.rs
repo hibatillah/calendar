@@ -1,9 +1,6 @@
 //! Browser consent: PKCE, one-use state, and the loopback listener that receives the redirect.
 
-use crate::{
-    Error, Google, SignedIn,
-    auth::{GMAIL_MODIFY_SCOPE, sign_in_scope},
-};
+use crate::{Error, Google, SignedIn, auth::sign_in_scope};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 use sha2::{Digest, Sha256};
@@ -48,7 +45,7 @@ pub struct SignIn {
     authorization_url: String,
     /// The scopes this consent asked for; the fallback when Google omits `scope` from the answer.
     pub(crate) scope: String,
-    /// Set when the consent only adds access to one existing account.
+    /// Set when the consent is for one existing account (Reconnect).
     expected_account_id: Option<String>,
     pub(crate) deadline: Instant,
     cancelled: Arc<AtomicBool>,
@@ -185,29 +182,8 @@ pub fn open_in_browser(_url: &str) -> Result<(), Error> {
 
 impl Google {
     /// Binds a random loopback port and builds the consent URL for Calendar. Nothing is stored yet.
-    /// Gmail is never part of this request: it is a separate step, see `begin_mail_grant`.
     pub fn begin_sign_in(&self) -> Result<SignIn, Error> {
-        // `include_granted_scopes` keeps a Gmail grant the same Google account gave earlier, so
-        // reconnecting Calendar does not silently drop Mail. It adds nothing that was not granted.
-        self.begin(
-            sign_in_scope(),
-            "consent select_account",
-            &[("include_granted_scopes", "true")],
-            None,
-        )
-    }
-
-    /// Consent that adds Gmail access to an existing account (incremental authorization). The
-    /// request names only the Gmail scope and asks Google to keep the scopes already granted, so the
-    /// new refresh token covers both; `login_hint` preselects the account. `complete_sign_in` fails
-    /// with `AccountMismatch` and stores nothing if the browser signs in someone else.
-    pub fn begin_mail_grant(&self, account_id: &str, email: &str) -> Result<SignIn, Error> {
-        self.begin(
-            GMAIL_MODIFY_SCOPE.to_owned(),
-            "consent",
-            &[("include_granted_scopes", "true"), ("login_hint", email)],
-            Some(account_id.to_owned()),
-        )
+        self.begin(sign_in_scope(), "consent select_account", &[], None)
     }
 
     /// Calendar consent again for one existing account (Reconnect). `login_hint` preselects it and
@@ -217,7 +193,7 @@ impl Google {
         self.begin(
             sign_in_scope(),
             "consent",
-            &[("include_granted_scopes", "true"), ("login_hint", email)],
+            &[("login_hint", email)],
             Some(account_id.to_owned()),
         )
     }
@@ -264,7 +240,7 @@ impl Google {
         tracing::info!(
             action = "google_sign_in_started",
             port,
-            incremental = expected_account_id.is_some()
+            reconnect = expected_account_id.is_some()
         );
 
         Ok(SignIn {

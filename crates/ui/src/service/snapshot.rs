@@ -1,9 +1,6 @@
 //! The cache as the views see it: accounts, calendars and the events of the covered range.
 
-use super::{
-    mail::{MailAccountState, MailAccountStatus, MailFailure, MailSnapshot},
-    *,
-};
+use super::*;
 use brief_google::calendar_list_editable;
 use brief_model::{CalendarPreferences, EventReminders, ExtraZone, ReminderOverride, event_color};
 use brief_sync::{OperationKind, Reachability};
@@ -31,8 +28,6 @@ pub struct Snapshot {
     pub pending: Vec<PendingWrite>,
     /// View keys of events that are one occurrence of a recurring series.
     pub recurring: HashSet<String>,
-    /// Gmail: one status per account and the cached messages of accounts that granted it.
-    pub mail: MailSnapshot,
     /// The cache file is encrypted on disk (SQLCipher with a DPAPI-protected key). False in a
     /// build without the `sqlcipher` feature; the Privacy page should say which.
     pub cache_encrypted: bool,
@@ -70,6 +65,9 @@ pub struct SnapshotExtras {
     pub upcoming: HashMap<String, UpcomingEvents>,
     /// Guests, video links, series rules and suggestions behind the event sheet.
     pub event_fields: EventFieldExtras,
+    /// The profile photo of each account that has one, by account id. Read it through
+    /// [`Snapshot::account_avatar`].
+    pub avatars: HashMap<String, AccountAvatar>,
 }
 
 /// What the last sync runs say about the connection to Google. This is not an account's state:
@@ -201,12 +199,8 @@ pub struct AccountView {
     /// The last refresh failed; the events below are still the saved ones.
     pub error: Option<String>,
     pub calendars: Vec<CalendarView>,
-    /// Index into `brief_model::ACCOUNT_PALETTE`: events, checkboxes and inbox marks use it.
+    /// Index into `brief_model::ACCOUNT_PALETTE`: events and checkboxes use it.
     pub color_index: usize,
-    /// Google granted `gmail.modify` for this account.
-    pub gmail_modify: bool,
-    /// The user turned Mail on for this account (Settings → Accounts).
-    pub mail_enabled: bool,
 }
 
 impl AccountView {
@@ -217,10 +211,6 @@ impl AccountView {
     /// The needs-reconnect state: the credential is gone or its refresh failed.
     pub fn needs_reconnect(&self) -> bool {
         self.permissions.is_none() || self.error.is_some()
-    }
-
-    pub fn mail_active(&self) -> bool {
-        self.mail_enabled && self.gmail_modify && !self.needs_reconnect()
     }
 }
 
@@ -270,7 +260,6 @@ pub(super) fn build_snapshot(
     store: &Store,
     vault: &Vault,
     errors: &HashMap<String, String>,
-    mail_errors: &HashMap<String, MailFailure>,
     preferences: &CalendarPreferences,
     configured: bool,
     now: DateTime<Utc>,
@@ -302,21 +291,6 @@ pub(super) fn build_snapshot(
     for (color_index, account) in store.accounts()?.into_iter().enumerate() {
         let calendars = store.calendars(&account.account_id)?;
         let granted = vault.load(&account.account_id).ok().flatten();
-        let gmail_modify = granted
-            .as_ref()
-            .is_some_and(|secret| gmail_granted(&secret.scope));
-        snapshot.mail.accounts.push(MailAccountStatus {
-            account_id: account.account_id.clone(),
-            state: match (gmail_modify, mail_errors.get(&account.account_id)) {
-                (false, _) => MailAccountState::NotGranted,
-                (true, Some(MailFailure::NeedsReconnect)) => MailAccountState::NeedsReconnect,
-                (true, Some(MailFailure::Message(message))) => {
-                    MailAccountState::Failed(message.clone())
-                }
-                (true, None) => MailAccountState::Ready,
-            },
-            last_synced: store.mail_cursor(&account.account_id)?.synced_at,
-        });
         for calendar in &calendars {
             // The window, not the token: a calendar whose token was dropped still shows its events.
             if let Some((window_start, window_end)) =
@@ -372,8 +346,6 @@ pub(super) fn build_snapshot(
         snapshot.accounts.push(AccountView {
             permissions: granted.map(|secret| Permissions::from_scope(&secret.scope)),
             color_index,
-            gmail_modify,
-            mail_enabled: gmail_modify,
             error: errors.get(&account.account_id).cloned(),
             calendars: calendars
                 .iter()
@@ -393,17 +365,6 @@ pub(super) fn build_snapshot(
             name: account.name,
         });
     }
-
-    snapshot.mail.messages = store
-        .mail_messages()?
-        .into_iter()
-        .filter(|message| {
-            snapshot
-                .accounts
-                .iter()
-                .any(|account| account.account_id == message.account_id && account.gmail_modify)
-        })
-        .collect();
 
     // Past events are pruned at sync time, so the past edge moves with the clock.
     snapshot.covered = covered.map(|(start, end)| (start.max(now - CACHE_PAST), end));

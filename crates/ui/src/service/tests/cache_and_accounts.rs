@@ -260,11 +260,6 @@ fn disconnect_removes_rows_credential_errors_and_preferences_and_the_snapshot_fo
         .unwrap()
         .insert("a".into(), "Google rejected the access token.".into());
     inner
-        .mail_errors
-        .lock()
-        .unwrap()
-        .insert("a".into(), MailFailure::NeedsReconnect);
-    inner
         .calendar_preferences
         .lock()
         .unwrap()
@@ -287,10 +282,6 @@ fn disconnect_removes_rows_credential_errors_and_preferences_and_the_snapshot_fo
         .collect();
     assert_eq!(remaining, ["b"]);
     assert!(inner.errors.lock().unwrap().is_empty());
-    assert!(
-        inner.mail_errors.lock().unwrap().is_empty(),
-        "a disconnected account keeps no mail error"
-    );
     assert_eq!(
         inner
             .calendar_preferences

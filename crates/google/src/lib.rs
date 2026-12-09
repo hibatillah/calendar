@@ -5,7 +5,7 @@
 
 mod api;
 mod auth;
-mod gmail;
+mod avatar;
 mod mapping;
 mod sign_in;
 #[cfg(test)]
@@ -17,12 +17,13 @@ use std::{fmt, time::Duration};
 
 pub use api::{EventQuery, EventSync, EventWindow};
 pub use auth::{
-    AccessToken, Account, Credentials, GMAIL_MODIFY_SCOPE, Permissions, SignedIn,
-    calendar_list_editable, gmail_granted,
+    AccessToken, Account, Credentials, Permissions, SignedIn, calendar_list_editable,
+    profile_granted,
 };
-pub use gmail::{
-    GmailBody, GmailLabel, GmailMessage, HistoryChanges, LabelNames, MailboxProfile, MessageFilter,
-    MessageRef, Sent,
+#[cfg(any(test, feature = "test-support"))]
+pub use avatar::test_png;
+pub use avatar::{
+    AVATAR_PIXELS, AvatarImage, ImageFormat, MAX_AVATAR_BYTES, MAX_AVATAR_PIXELS, sized_avatar_url,
 };
 pub use mapping::{
     Calendar, CalendarEntry, EventChange, EventParts, GoogleEvent, SeriesPatch, created_event_id,
@@ -89,8 +90,8 @@ pub enum Error {
     MissingRefreshToken,
     /// The browser signed in a different Google account than the one whose access is being changed.
     AccountMismatch,
-    /// The new consent would leave the account with less access than it already has (for example
-    /// Calendar without the Gmail grant it had); nothing was stored.
+    /// The new consent would leave the account with less Calendar access than it already has;
+    /// nothing was stored.
     AccessWouldShrink,
 }
 
@@ -109,7 +110,7 @@ impl fmt::Display for Error {
                 "Google did not grant the required permission. Reconnect and approve access in Settings.".into()
             }
             Self::ApiDisabled => {
-                "A Google API (Calendar or Gmail) is disabled for your OAuth project. Enable it in Google Cloud > APIs & Services > Library, wait a few minutes, then reconnect.".into()
+                "The Google Calendar API is disabled for your OAuth project. Enable it in Google Cloud > APIs & Services > Library, wait a few minutes, then reconnect.".into()
             }
             Self::RateLimited => {
                 "Google rate limit reached. Wait a few minutes and try again.".into()
@@ -117,7 +118,7 @@ impl fmt::Display for Error {
             Self::ServerUnavailable => {
                 "Google is temporarily unavailable. Try again later.".into()
             }
-            Self::NotFound => "Google could not find this calendar, event or message.".into(),
+            Self::NotFound => "Google could not find this calendar or event.".into(),
             Self::Gone => "Google invalidated the sync state. A full refresh is needed.".into(),
             Self::PreconditionFailed => {
                 "Event changed in Google. Refresh before saving again.".into()
@@ -196,7 +197,9 @@ struct Endpoints {
     userinfo: String,
     revoke: String,
     api: String,
-    gmail: String,
+    /// Where profile photos may come from. `None`: Google's image hosts. A fake server's origin
+    /// in tests, which cannot serve `https`.
+    avatar_origin: Option<String>,
 }
 
 impl Endpoints {
@@ -206,7 +209,16 @@ impl Endpoints {
             userinfo: "https://openidconnect.googleapis.com/v1/userinfo".into(),
             revoke: "https://oauth2.googleapis.com/revoke".into(),
             api: "https://www.googleapis.com/calendar/v3".into(),
-            gmail: "https://gmail.googleapis.com/gmail/v1".into(),
+            avatar_origin: None,
+        }
+    }
+
+    fn allows_avatar_url(&self, url: &str) -> bool {
+        match &self.avatar_origin {
+            None => avatar::is_google_image_url(url),
+            Some(origin) => url
+                .strip_prefix(origin.as_str())
+                .is_some_and(|rest| rest.starts_with('/')),
         }
     }
 }
@@ -219,6 +231,8 @@ pub struct Google {
     /// All-day dates start at midnight in this zone and are written back as dates in it. UTC until
     /// the caller sets the cache's zone with [`Google::set_display_zone`].
     display_zone: Tz,
+    /// The limit of one avatar request ([`avatar::AVATAR_TIMEOUT`]); tests shorten it.
+    avatar_timeout: Duration,
 }
 
 impl Google {
@@ -240,6 +254,7 @@ impl Google {
             config,
             endpoints: Endpoints::google(),
             display_zone: Tz::UTC,
+            avatar_timeout: avatar::AVATAR_TIMEOUT,
         }
     }
 
@@ -247,6 +262,14 @@ impl Google {
     /// recorded zone, so every row and every written date uses the same one.
     pub fn set_display_zone(&mut self, display_zone: Tz) {
         self.display_zone = display_zone;
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Google {
+    /// For tests: how long one avatar request may take in all.
+    pub fn set_avatar_timeout(&mut self, timeout: Duration) {
+        self.avatar_timeout = timeout;
     }
 }
 
@@ -265,7 +288,7 @@ impl Google {
             userinfo: format!("{origin}/userinfo"),
             revoke: format!("{origin}/revoke"),
             api: format!("{origin}/calendar/v3"),
-            gmail: format!("{origin}/gmail/v1"),
+            avatar_origin: Some(origin.to_owned()),
         };
 
         google

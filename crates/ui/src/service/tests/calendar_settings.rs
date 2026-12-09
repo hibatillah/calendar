@@ -103,7 +103,6 @@ fn snapshot_of(store: &Store, vault: &TestVault, preferences: &CalendarPreferenc
         store,
         &vault.0,
         &HashMap::new(),
-        &HashMap::new(),
         preferences,
         true,
         Utc::now(),

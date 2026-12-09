@@ -12,13 +12,12 @@ use chrono::{DateTime, Duration, Utc};
 use chrono_tz::Tz;
 use std::collections::HashMap;
 
+mod avatar;
 mod color;
-mod mail;
 mod upcoming;
 mod write;
 
 pub use color::CalendarColorRequest;
-pub use mail::{MAIL_WINDOW, MailOutcome, MailReport, SendError, SendReceipt, SendRequest};
 pub use upcoming::{UPCOMING_CAP, UPCOMING_HORIZON, UPCOMING_MAX_AGE, UpcomingRefresh};
 pub use write::{
     Change, EditOutcome, EventColorRequest, EventExtras, MoveRequest, WriteError, WriteRequest,
@@ -49,10 +48,12 @@ pub struct AccountOutcome {
 pub struct Syncer {
     google: Google,
     /// Per account: a fingerprint of the refresh token the access token came from, and the token.
-    /// A changed stored refresh token (reconnect, Gmail grant) never reuses the old access token.
+    /// A changed stored refresh token (reconnect) never reuses the old access token.
     access_tokens: HashMap<String, (u64, AccessToken)>,
     /// Read at the start of every sync run; the system zone can change while the process runs.
     zone_source: fn() -> Option<Tz>,
+    /// Accounts whose photo could not be fetched, and when to try again. In memory only.
+    avatar_backoff: HashMap<String, avatar::AvatarBackoff>,
 }
 
 impl Syncer {
@@ -61,6 +62,7 @@ impl Syncer {
             google,
             access_tokens: HashMap::new(),
             zone_source: system_zone,
+            avatar_backoff: HashMap::new(),
         }
     }
 
@@ -192,7 +194,7 @@ impl Syncer {
 
     /// The cached token while it is fresh and was made from the refresh token that is stored now,
     /// otherwise a new one. The vault is read on every call (cheap), so a credential replaced by a
-    /// reconnect or a Gmail grant takes effect at once instead of after the old token expires.
+    /// reconnect takes effect at once instead of after the old token expires.
     fn access_token(
         &mut self,
         account_id: &str,

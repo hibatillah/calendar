@@ -1,7 +1,7 @@
 //! The Calendar app's header and content column: avatar and view dropdown, the column header
 //! with the time zone in the gutter corner, the all-day row, then the grid (`timeline.rs`).
 
-use super::modules::AppHeader;
+use super::chrome::AppHeader;
 use super::*;
 use crate::theme::{CONTROL_HEIGHT, RADIUS_LG, RADIUS_XS};
 use crate::widgets::{
@@ -178,7 +178,6 @@ impl Shell {
             title: title_for(self.view, self.first_displayed_date()),
             meta: week_label(self.view, self.first_displayed_date()),
             controls: vec![today.into_any_element(), arrows.into_any_element()],
-            primary: None,
         }
     }
 
@@ -625,8 +624,8 @@ impl Shell {
                     .whitespace_nowrap()
                     .rounded(px(RADIUS_XS))
                     .border_1()
-                    .border_color(rgb(crate::theme::event_ring(event.color)))
-                    .bg(rgb(crate::theme::event_fill(event.color)))
+                    .border_color(rgb(crate::theme::event_ring(self.event_color(&event))))
+                    .bg(rgb(crate::theme::event_fill(self.event_color(&event))))
                     .text_size(px(11.5))
                     .font_weight(FontWeight::MEDIUM)
                     .cursor_pointer()

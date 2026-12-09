@@ -448,6 +448,7 @@ fn a_field_is_plain_data_until_it_is_focused_and_unavailable_rows_still_take_foc
     context: &mut TestAppContext,
 ) {
     let (_feed, app, event, context) = world(context, true);
+    context.simulate_resize(size(px(1050.0), px(680.0)));
     open_form(&app, context, &event);
     let location = context.debug_bounds("editor-location").unwrap();
     let handle = app.read_with(context, |app, ctx| {

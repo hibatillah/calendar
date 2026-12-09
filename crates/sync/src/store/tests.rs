@@ -886,3 +886,153 @@ fn series_rules_and_move_destinations_are_kept_and_series_nobody_shows_are_prune
         Some("other")
     );
 }
+
+/// The mail tables an older build left in the cache file, with the foreign keys they had.
+const OLD_MAIL_TABLES: &str = "
+CREATE TABLE mail_state (
+    account_id TEXT PRIMARY KEY REFERENCES accounts(account_id) ON DELETE CASCADE,
+    history_id TEXT, synced_at INTEGER
+) WITHOUT ROWID;
+CREATE TABLE mail_labels (
+    account_id TEXT NOT NULL REFERENCES accounts(account_id) ON DELETE CASCADE,
+    label_id TEXT NOT NULL, name TEXT NOT NULL, is_system INTEGER NOT NULL,
+    PRIMARY KEY (account_id, label_id)
+) WITHOUT ROWID;
+CREATE TABLE mail_messages (
+    account_id TEXT NOT NULL REFERENCES accounts(account_id) ON DELETE CASCADE,
+    message_id TEXT NOT NULL, thread_id TEXT NOT NULL, from_name TEXT NOT NULL,
+    from_address TEXT NOT NULL, subject TEXT NOT NULL, snippet TEXT NOT NULL,
+    received_at INTEGER NOT NULL, unread INTEGER NOT NULL, starred INTEGER NOT NULL,
+    has_attachments INTEGER NOT NULL, folder TEXT NOT NULL, labels TEXT NOT NULL,
+    to_line TEXT NOT NULL, cc_line TEXT NOT NULL, rfc_message_id TEXT NOT NULL,
+    references_header TEXT NOT NULL,
+    PRIMARY KEY (account_id, message_id)
+) WITHOUT ROWID;
+CREATE INDEX mail_messages_received ON mail_messages (received_at);
+CREATE TABLE mail_bodies (
+    account_id TEXT NOT NULL, message_id TEXT NOT NULL, blocks TEXT NOT NULL,
+    attachments TEXT NOT NULL,
+    PRIMARY KEY (account_id, message_id),
+    FOREIGN KEY (account_id, message_id) REFERENCES mail_messages(account_id, message_id) ON DELETE CASCADE
+) WITHOUT ROWID;
+CREATE TABLE mail_sends (
+    operation_id TEXT PRIMARY KEY,
+    account_id TEXT NOT NULL REFERENCES accounts(account_id) ON DELETE CASCADE,
+    rfc_message_id TEXT NOT NULL, thread_id TEXT NOT NULL, state TEXT NOT NULL,
+    message_id TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+    issued INTEGER NOT NULL DEFAULT 0
+) WITHOUT ROWID;
+INSERT INTO mail_state VALUES ('a', 'history', 1);
+INSERT INTO mail_labels VALUES ('a', 'INBOX', 'Inbox', 1);
+INSERT INTO mail_messages VALUES ('a', 'm1', 't1', 'Ann', 'ann@example.com', 'Hello', 'snippet',
+    1, 1, 0, 0, 'inbox', '[]', '', '', '<id@example.com>', '');
+INSERT INTO mail_bodies VALUES ('a', 'm1', '[]', '[]');
+INSERT INTO mail_sends (operation_id, account_id, rfc_message_id, thread_id, state)
+    VALUES ('send-1', 'a', '<id@example.com>', 't1', 'sent');
+";
+
+fn table_names(store: &Store) -> Vec<String> {
+    store
+        .connection
+        .prepare("SELECT name FROM sqlite_master WHERE type IN ('table', 'index') ORDER BY name")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+#[test]
+fn opening_a_cache_that_still_has_the_mail_tables_drops_them_and_keeps_the_calendar() {
+    let directory =
+        std::env::temp_dir().join(format!("calendar-sync-test-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let path = directory.join("calendar.db");
+    {
+        let mut store = Store::open(&directory).unwrap();
+        store
+            .upsert_account(&brief_google::Account {
+                account_id: "a".into(),
+                email: "a@example.com".into(),
+                name: "A".into(),
+                picture: String::new(),
+            })
+            .unwrap();
+        store.replace_calendars("a", &[calendar("work")]).unwrap();
+        store
+            .store_full_sync("a", "work", &[change("one", "One")], &state())
+            .unwrap();
+        store.connection.execute_batch(OLD_MAIL_TABLES).unwrap();
+        assert!(table_names(&store).contains(&"mail_messages".to_owned()));
+    }
+
+    let store = Store::open(&directory).unwrap();
+
+    assert_eq!(
+        store.encryption() == Encryption::Encrypted,
+        ENCRYPTED_BUILD,
+        "the SQLCipher build opens the file encrypted"
+    );
+    let names = table_names(&store);
+    assert!(
+        names.iter().all(|name| !name.contains("mail")),
+        "left behind: {names:?}"
+    );
+    assert_eq!(store.accounts().unwrap().len(), 1);
+    assert_eq!(store.calendars("a").unwrap().len(), 1);
+    assert_eq!(count(&store), 1);
+    assert!(store.sync_state("a", "work").unwrap().is_some());
+    // A cache without the tables opens again without trouble.
+    drop(store);
+    Store::open(&directory).unwrap();
+    assert!(path.exists());
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn a_failed_clean_up_of_the_mail_tables_does_not_stop_the_store_opening() {
+    let directory =
+        std::env::temp_dir().join(format!("calendar-sync-test-{}", uuid::Uuid::new_v4()));
+    {
+        let mut store = Store::open(&directory).unwrap();
+        store
+            .upsert_account(&brief_google::Account {
+                account_id: "a".into(),
+                email: "a@example.com".into(),
+                name: "A".into(),
+                picture: String::new(),
+            })
+            .unwrap();
+        store.replace_calendars("a", &[calendar("work")]).unwrap();
+        store
+            .store_full_sync("a", "work", &[change("one", "One")], &state())
+            .unwrap();
+        // `DROP TABLE` refuses a view of that name, so the last drop fails.
+        store
+            .connection
+            .execute_batch("CREATE VIEW mail_sends AS SELECT 1 AS operation_id")
+            .unwrap();
+    }
+
+    let store = Store::open(&directory).unwrap();
+
+    assert_eq!(
+        store.encryption() == Encryption::Encrypted,
+        ENCRYPTED_BUILD,
+        "the SQLCipher build opens the file encrypted"
+    );
+    let view_left: i64 = store
+        .connection
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'view' AND name = 'mail_sends'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(view_left, 1, "the failing drop really ran and failed");
+    assert_eq!(store.accounts().unwrap().len(), 1);
+    assert_eq!(count(&store), 1);
+    assert!(store.sync_state("a", "work").unwrap().is_some());
+    drop(store);
+    std::fs::remove_dir_all(directory).unwrap();
+}

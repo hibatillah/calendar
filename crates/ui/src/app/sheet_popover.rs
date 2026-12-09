@@ -7,9 +7,11 @@ use super::sheet_pick::{CustomRepeat, End, Unit, month_cells};
 use super::*;
 use crate::theme::{CONTROL_HEIGHT, RADIUS_MD};
 use crate::widgets::{disabled_because, icon, menu, menu_item};
-use brief_model::EVENT_COLORS;
 use chrono::Weekday;
 use gpui_kit::component::input::Input;
+
+/// Width of the location suggestions card.
+const LOCATION_CARD_WIDTH: f32 = 260.0;
 
 /// Card width and the tallest it grows, by picker.
 fn card_size(kind: Picker) -> (f32, f32) {
@@ -23,6 +25,7 @@ fn card_size(kind: Picker) -> (f32, f32) {
         Picker::Calendar => (260.0, 380.0),
         Picker::Availability => (150.0, 90.0),
         Picker::Visibility => (200.0, 130.0),
+        Picker::Reminders => (210.0, 230.0),
         Picker::Menu => (210.0, 170.0),
     }
 }
@@ -105,6 +108,64 @@ impl Shell {
         )
     }
 
+    /// The places under the location field while it is focused: a card outside the sheet, lined
+    /// up with the field. There is no backdrop, so typing and clicking the sheet carry on.
+    pub(super) fn location_popover(
+        &self,
+        window: &Window,
+        context: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let sheet = self.sheet.as_ref()?;
+        let places = self.location_places(window, context);
+        if places.is_empty() {
+            return None;
+        }
+        let highlighted = sheet
+            .location_navigated
+            .then(|| sheet.location_index.min(places.len() - 1));
+        let viewport = (
+            f32::from(window.viewport_size().width),
+            f32::from(window.viewport_size().height),
+        );
+        let size = (LOCATION_CARD_WIDTH, 10.0 + 30.0 * places.len() as f32);
+        let (sheet_left, _) = self.form_origin.get();
+        let (left, top) = card_origin(sheet_left, sheet.location_y.get() - 6.0, size, viewport);
+
+        Some(
+            menu()
+                .id("location-suggestions")
+                .debug_selector(|| "location-suggestions".into())
+                .absolute()
+                .left(px(left))
+                .top(px(top))
+                .w(px(size.0))
+                .occlude()
+                .on_mouse_down(MouseButton::Left, |_, _, context| {
+                    context.stop_propagation()
+                })
+                .children(places.into_iter().enumerate().map(|(index, place)| {
+                    let chosen = place.clone();
+
+                    menu_item(
+                        SharedString::from(format!("location-suggestion-{index}")),
+                        place,
+                        None,
+                        None,
+                    )
+                    .debug_selector(move || format!("location-suggestion-{index}"))
+                    .when(highlighted == Some(index), |row| row.bg(rgb(p().hover)))
+                    // On the press, not the click: the same press closes the card as "outside
+                    // the location field" first, and a click would find it gone.
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        context.listener(move |app, _, window, context| {
+                            app.use_location(chosen.clone(), window, context)
+                        }),
+                    )
+                })),
+        )
+    }
+
     fn list_card(
         &self,
         sheet: &EventSheet,
@@ -122,6 +183,7 @@ impl Shell {
                 | Picker::Calendar
                 | Picker::Availability
                 | Picker::Visibility
+                | Picker::Reminders
         );
         let scrolling = matches!(
             kind,
@@ -290,7 +352,7 @@ impl Shell {
                     .flex_wrap()
                     .gap(px(6.0))
                     .when(!editable, |row| row.opacity(0.4))
-                    .children(EVENT_COLORS.iter().map(|color| {
+                    .children(super::colors::palette_colors().map(|color| {
                         let event = sheet.base.clone();
                         let id = color.color_id;
                         let swatch = super::colors::swatch(

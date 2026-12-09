@@ -18,8 +18,6 @@ pub enum ThemePreference {
 pub struct TrayPreferences {
     /// Toasts for event reminders.
     pub reminders: bool,
-    /// Toasts for new Inbox mail.
-    pub mail_toasts: bool,
     /// Whether the Windows Run entry should exist.
     pub start_with_windows: bool,
     /// Theme of the right-click menu.
@@ -31,7 +29,6 @@ impl Default for TrayPreferences {
     fn default() -> Self {
         Self {
             reminders: true,
-            mail_toasts: true,
             start_with_windows: false,
             theme: ThemePreference::System,
         }
@@ -76,14 +73,13 @@ mod tests {
 
         std::fs::write(
             &path,
-            r#"{"reminders":false,"start_with_windows":true,"theme":"Dark","working_hours":{}}"#,
+            r#"{"reminders":false,"mail_toasts":false,"start_with_windows":true,"theme":"Dark","working_hours":{}}"#,
         )
         .unwrap();
         assert_eq!(
             TrayPreferences::read(&path),
             Some(TrayPreferences {
                 reminders: false,
-                mail_toasts: true,
                 start_with_windows: true,
                 theme: ThemePreference::Dark,
             })

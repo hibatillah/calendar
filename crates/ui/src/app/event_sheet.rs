@@ -40,12 +40,16 @@ pub(super) struct EventSheet {
     pub(super) reminders: super::reminders::ReminderForm,
     /// The reminders as opened, to tell whether they changed.
     reminders_opened: Option<Vec<u32>>,
-    /// Focus targets of the rows that have no Google write path, so they show the focus look.
-    inert: Vec<(&'static str, FocusHandle)>,
+    /// The scroll position of the body between the header and the footer.
+    pub(super) body_scroll: ScrollHandle,
+    /// Window y of the location row from the last frame; its suggestion card lines up with it.
+    pub(super) location_y: std::rc::Rc<std::cell::Cell<f32>>,
+    /// The highlighted suggestion of the location card, once the arrow keys moved it.
+    pub(super) location_index: usize,
+    pub(super) location_navigated: bool,
+    /// The wrapped line count of the description for the text it was measured at.
+    description_lines: std::cell::RefCell<(String, usize)>,
 }
-
-/// Rows drawn like fields that do nothing yet.
-const INERT_ROWS: [&str; 1] = ["sheet-reminders-header"];
 
 pub(super) fn text_of(input: &Entity<InputState>, context: &App) -> String {
     input.read(context).value().to_string()
@@ -85,7 +89,9 @@ impl Shell {
             all_day: false,
             description: String::new(),
             location: String::new(),
-            color: calendar.color,
+            color: self
+                .calendar_color_override(&calendar.key)
+                .unwrap_or(calendar.color),
             revision: -1,
             read_only: false,
         })
@@ -236,10 +242,11 @@ impl Shell {
             in_flight: None,
             reminders_opened: reminders.own.clone(),
             reminders,
-            inert: INERT_ROWS
-                .iter()
-                .map(|id| (*id, context.focus_handle()))
-                .collect(),
+            body_scroll: ScrollHandle::new(),
+            location_y: Default::default(),
+            location_index: 0,
+            location_navigated: false,
+            description_lines: Default::default(),
             base: event.clone(),
         });
         self.form_anim = None;
@@ -268,6 +275,13 @@ impl Shell {
                                     .as_ref()
                                     .is_some_and(|sheet| sheet.extras.guest_input == *input);
                                 if guests {
+                                    return;
+                                }
+                                let location = app
+                                    .sheet
+                                    .as_ref()
+                                    .is_some_and(|sheet| sheet.location == *input);
+                                if location && app.location_enter(window, context) {
                                     return;
                                 }
                                 if app.picker_enter(window, context) {
@@ -433,7 +447,9 @@ impl Shell {
                 .writable_calendars()
                 .find(|c| c.key == event.calendar_id)
             {
-                event.color = calendar.color;
+                event.color = self
+                    .calendar_color_override(&calendar.key)
+                    .unwrap_or(calendar.color);
             }
         }
 
@@ -549,18 +565,10 @@ impl Shell {
                 || saving
                 || sheet.status.is_some()
                 || sheet.extras.send_prompt);
-        let read_only_sheet = !writable;
         let calendars: Vec<&CalendarView> = self.writable_calendars().collect();
         let send_prompt = sheet.extras.send_prompt;
         let palette = p();
         let duration = self.form_duration(sheet, context);
-        let focus_of = |id: &'static str| {
-            sheet
-                .inert
-                .iter()
-                .find(|(key, _)| *key == id)
-                .map(|(_, handle)| handle.clone())
-        };
         // A pill of the sheet: 28 px, plain data at rest, a 1 px border under the pointer and a
         // lighter fill once focused.
         let pill = |id: &'static str| {
@@ -587,54 +595,10 @@ impl Shell {
                 .justify_center()
                 .child(icon(path, 14.0, palette.muted))
         };
-        // A row with no Google write path: drawn like a field (hover border, focus fill) that
-        // does nothing, with the reason in its tooltip. `dropdown` adds the hover chevron.
-        let inert = |id: &'static str,
-                     lead: Option<&'static str>,
-                     label: &'static str,
-                     dropdown: bool,
-                     strong: bool| {
-            let mut element = tip(pill(id), "Not available yet")
-                .group(id)
-                .cursor_default()
-                .focus(|style| {
-                    style
-                        .bg(rgb(palette.hover))
-                        .border_color(transparent_black())
-                })
-                .when_some(lead, |element, path| element.child(glyph(path)))
-                .child(
-                    div()
-                        .flex_1()
-                        .text_color(rgb(if strong {
-                            palette.foreground
-                        } else {
-                            palette.muted
-                        }))
-                        .child(label),
-                )
-                .when(dropdown, |element| {
-                    element.child(
-                        div()
-                            .invisible()
-                            .group_hover(id, |style| style.visible())
-                            .child(icon("icons/chevron-down.svg", 12.0, palette.muted)),
-                    )
-                });
-            if let Some(handle) = focus_of(id) {
-                element = element.track_focus(&handle);
-            }
-            element
-        };
         let separator = || div().h(px(1.0)).my(px(4.0)).bg(rgb(palette.border));
         let (calendar_name, calendar_email) = self.calendar_parts(&sheet.calendar_key);
         let event_color = self
-            .snapshot
-            .accounts
-            .iter()
-            .flat_map(|account| account.calendars.iter())
-            .find(|calendar| calendar.key == sheet.calendar_key)
-            .map(|calendar| calendar.color)
+            .calendar_display_color(&sheet.calendar_key)
             .unwrap_or(sheet.base.color);
         let viewport = (
             f32::from(window.viewport_size().width),
@@ -661,17 +625,6 @@ impl Shell {
         let estimate = Self::form_height_estimate(reminder_rows, sheet.extras.guests.len() as f32);
         let zone_text = sheet_extras::zone_label(sheet.extras.zone);
         let repeat_text = self.repeat_text(sheet, context);
-        let typed_location = text_of(&sheet.location, context);
-        let location_focused = sheet
-            .location
-            .read(context)
-            .focus_handle(context)
-            .is_focused(window);
-        let location_choices = if location_focused && !read_only_sheet {
-            sheet_extras::location_suggestions(self, sheet, &typed_location)
-        } else {
-            Vec::new()
-        };
         let scope_rows: Vec<Stateful<Div>> = self.scope_block(sheet, context).into_iter().collect();
         // A field row that opens a picker beside the sheet.
         let opener = picker_opener;
@@ -729,7 +682,8 @@ impl Shell {
             )
         };
 
-        let limit = (viewport.1 - form_place::TOP_INSET - 12.0).max(200.0);
+        // The sheet lives inside the time grid: never over the day header, never below the grid.
+        let limit = self.zone_area(viewport).0.height().max(120.0);
         let forced = self.forced_form_height(viewport);
         let card = self.form_card(forced.unwrap_or(estimate.min(limit)));
         let (left, top) = self.form_position(card, viewport);
@@ -737,8 +691,8 @@ impl Shell {
         let dragging = self.form_drag.is_some();
         let measured = self.form_height.clone();
         let this = context.entity();
-        // A docked sheet is exactly its zone tall; any other fits between the top inset and the
-        // window's bottom margin, and `beside` moves it up when it is taller than the room below.
+        // A docked sheet is exactly its zone tall; any other is at most the grid's height, and
+        // `beside` moves it up when it is taller than the room below.
         let max_height = forced.unwrap_or(limit);
         let read_only = !writable;
 
@@ -842,17 +796,7 @@ impl Shell {
                                     app.begin_form_drag(event.position, context)
                                 }),
                             )
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(palette.foreground))
-                                    .child("Event"),
-                            )
-                            .child(div().flex_1().pl(px(6.0)).child(icon(
-                                "icons/chevron-down.svg",
-                                12.0,
-                                palette.muted,
-                            )))
+                            .child(div().flex_1())
                             .child(
                                 nav_button("sheet-more", "icons/ellipsis.svg", 16.0)
                                     .debug_selector(|| "sheet-more".into())
@@ -872,9 +816,11 @@ impl Shell {
                     .child(
                         div()
                             .id("editor-body")
+                            .debug_selector(|| "editor-body".into())
                             .flex_1()
                             .min_h_0()
                             .overflow_y_scroll()
+                            .track_scroll(&sheet.body_scroll)
                             .pb(px(6.0))
                             .child(row().mt(px(8.0)).child(sheet_field(
                                 "editor-title",
@@ -1020,51 +966,30 @@ impl Shell {
                             .child(separator())
                             .child(self.guests_block(sheet, window, context))
                             .child(self.conference_block(sheet, context))
-                            .child(row().child(sheet_field(
-                                "editor-location",
-                                &sheet.location,
-                                FieldLook::Row,
-                                Some("icons/map-pin.svg"),
-                                read_only,
-                                context,
-                            )))
-                            .children(
-                                (!location_choices.is_empty()).then(|| {
-                                    self.suggestion_list(
-                                        "location-suggestions",
-                                        location_choices
-                                            .iter()
-                                            .map(|place| (place.clone(), None))
-                                            .collect(),
-                                        |app, text, window, context| {
-                                            app.use_location(text, window, context)
+                            .child(
+                                row()
+                                    .relative()
+                                    // A press anywhere else in the app closes the place card; a
+                                    // press on the card itself is handled by the card.
+                                    .on_mouse_down_out(context.listener(
+                                        |app, _, window, context| {
+                                            app.close_location_card(window, context);
                                         },
+                                    ))
+                                    .child(sheet_field(
+                                        "editor-location",
+                                        &sheet.location,
+                                        FieldLook::Row,
+                                        Some("icons/map-pin.svg"),
+                                        read_only,
                                         context,
-                                    )
-                                }),
+                                    ))
+                                    .child(report_row_y(sheet.location_y.clone())),
                             )
                             .child(separator())
                             .child(self.links_block(sheet, context))
                             .child(separator())
-                            .child(
-                                div()
-                                    .id("editor-notes-area")
-                                    .debug_selector(|| "editor-notes".into())
-                                    .mx(px(8.0))
-                                    .my(px(4.0))
-                                    .h(px(NOTES_HEIGHT))
-                                    .px(px(4.0))
-                                    .py(px(2.0))
-                                    .rounded(px(crate::theme::RADIUS_MD))
-                                    .bg(rgb(palette.hover))
-                                    .text_size(px(12.0))
-                                    .child(
-                                        Textarea::new(&sheet.description)
-                                            .appearance(false)
-                                            .disabled(read_only)
-                                            .h_full(),
-                                    ),
-                            )
+                            .child(self.description_row(sheet, read_only, window, context))
                             .child(separator())
                             .child(row().child(
                                 dropdown_with(
@@ -1148,18 +1073,13 @@ impl Shell {
                                         "Default visibility follows the calendar's own setting",
                                     )),
                             )
-                            .child(
-                                row().child(
-                                    inert(
-                                        "sheet-reminders-header",
-                                        Some("icons/bell.svg"),
-                                        "Reminders",
-                                        false,
-                                        false,
-                                    )
-                                    .flex_1(),
-                                ),
-                            )
+                            .child(row().child(dropdown(
+                                context,
+                                "sheet-reminders-header",
+                                Some("icons/bell.svg"),
+                                "Reminders".to_owned(),
+                                Picker::Reminders,
+                            )))
                             .child(self.reminders_editor(context))
                             .children(scope_rows)
                             .when(read_only, |element| {
@@ -1269,6 +1189,59 @@ impl Shell {
             )
     }
 
+    /// The description: one row like the others while empty and unfocused, growing with its text
+    /// (then scrolling past `NOTES_MAX_HEIGHT`) while it is focused or holds text.
+    fn description_row(
+        &self,
+        sheet: &EventSheet,
+        read_only: bool,
+        window: &Window,
+        context: &App,
+    ) -> Stateful<Div> {
+        use gpui_kit::component::{Sizable, Size};
+        let palette = p();
+        let handle = sheet.description.focus_handle(context);
+        let text = area_text(&sheet.description, context);
+        let height = if handle.is_focused(window) || !text.is_empty() {
+            let mut measured = sheet.description_lines.borrow_mut();
+            if measured.0 != text {
+                *measured = (
+                    text.clone(),
+                    wrapped_line_count(window, &text, NOTES_TEXT_WIDTH),
+                );
+            }
+            description_height(measured.1)
+        } else {
+            ROW_HEIGHT
+        };
+
+        div()
+            .id("editor-notes-area")
+            .debug_selector(|| "editor-notes".into())
+            .track_focus(&handle)
+            .mx(px(8.0))
+            .my(px(2.0))
+            .h(px(height))
+            .rounded(px(crate::theme::RADIUS_MD))
+            .border_1()
+            .border_color(transparent_black())
+            .text_size(px(12.0))
+            .hover(|style| style.border_color(rgb(palette.border)))
+            .focus(|style| {
+                style
+                    .bg(rgb(palette.hover))
+                    .border_color(transparent_black())
+            })
+            .child(
+                Textarea::new(&sheet.description)
+                    .appearance(false)
+                    .disabled(read_only)
+                    // A custom size draws its text at 0.875 of the size, like the other fields.
+                    .with_size(Size::Size(px(12.0 / 0.875)))
+                    .h_full(),
+            )
+    }
+
     /// The two snap zones while the header is held: muted rounded fills over the grid, the one
     /// the card is approaching tinted blue. They never take the pointer.
     pub(super) fn snap_zone_previews(&self, window: &Window) -> Option<impl IntoElement> {
@@ -1328,6 +1301,74 @@ impl Shell {
         }
         context.notify();
     }
+}
+
+/// The height of a description of `lines` wrapped lines: a line is 20 px, with 4 px above and
+/// below, so one line is a 28 px row; it stops growing at `NOTES_MAX_HEIGHT` and the text scrolls
+/// inside (the area keeps the caret in view).
+pub(super) fn description_height(lines: usize) -> f32 {
+    (lines as f32 * NOTES_LINE_HEIGHT + 8.0).clamp(ROW_HEIGHT, NOTES_MAX_HEIGHT)
+}
+
+/// How many lines `text` takes at 12 px in a column `width` wide, shaped with the app font so
+/// the wrapping is the text area's own. A new text is measured once; the result is kept.
+pub(super) fn wrapped_line_count(window: &Window, text: &str, width: f32) -> usize {
+    let font = Font {
+        family: crate::fonts::SANS.into(),
+        features: FontFeatures::default(),
+        fallbacks: None,
+        weight: FontWeight::NORMAL,
+        style: FontStyle::Normal,
+    };
+    let run = TextRun {
+        len: text.len(),
+        font,
+        color: black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    window
+        .text_system()
+        .shape_text(
+            SharedString::from(text.to_owned()),
+            px(12.0),
+            &[run],
+            Some(px(width)),
+            None,
+        )
+        .map_or(1, |lines| {
+            lines
+                .iter()
+                .map(|line| line.wrap_boundaries().len() + 1)
+                .sum::<usize>()
+                .max(1)
+        })
+}
+
+/// Height of a one-row field of the sheet.
+const ROW_HEIGHT: f32 = 28.0;
+/// The text area's line height (gpui-component draws it at 1.25 rem).
+const NOTES_LINE_HEIGHT: f32 = 20.0;
+/// The width the description's text wraps at: the 284 px sheet less the row margins, the border
+/// and the text area's side padding.
+const NOTES_TEXT_WIDTH: f32 = 250.0;
+const NOTES_MAX_HEIGHT: f32 = 128.0;
+
+/// Reports the window y of the row that holds it, for the card that lines up with the row.
+fn report_row_y(cell: std::rc::Rc<std::cell::Cell<f32>>) -> impl IntoElement {
+    canvas(
+        move |bounds, window, _| {
+            let y = f32::from(bounds.origin.y);
+            if (cell.get() - y).abs() > 0.5 {
+                cell.set(y);
+                window.refresh();
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .size_full()
 }
 
 /// "3h", "30min", "1h 30min".
@@ -1467,8 +1508,6 @@ pub(super) fn link_field(input: &Entity<InputState>, context: &App) -> Stateful<
         context,
     )
 }
-
-const NOTES_HEIGHT: f32 = 76.0;
 
 /// The mouse-down handler of a field that opens a picker beside the sheet.
 fn picker_opener(

@@ -1,4 +1,4 @@
-//! Shared identifiers and account types used by every module. Pure: no GUI, HTTP or storage.
+//! Shared identifiers and account types. Pure: no GUI, HTTP or storage.
 
 use serde::{Deserialize, Serialize};
 
@@ -24,23 +24,6 @@ pub use reminders::{
     ReminderMethod, ReminderOverride, popup_lead_minutes,
 };
 
-/// The two modules of the app. The shell shows exactly one at a time.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
-pub enum Module {
-    #[default]
-    Calendar,
-    Mail,
-}
-
-impl Module {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Calendar => "Calendar",
-            Self::Mail => "Mail",
-        }
-    }
-}
-
 /// Where an account stands with Google. `NeedsReconnect` is set only when the refresh token is
 /// rejected; network errors never change it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,13 +33,11 @@ pub enum AccountState {
     Removing,
 }
 
-/// Scopes Google actually granted, derived from the stored grant. Per-module state follows from
-/// these, so a user who unticks Gmail on the consent screen gets "Mail permission not granted".
+/// Scopes Google actually granted, derived from the stored grant.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Grants {
     pub calendar_list: bool,
     pub calendar_events: bool,
-    pub gmail_modify: bool,
 }
 
 impl Grants {
@@ -74,17 +55,11 @@ pub struct Account {
     pub state: AccountState,
     pub grants: Grants,
     pub calendar_enabled: bool,
-    pub mail_enabled: bool,
-    /// Index into [`ACCOUNT_PALETTE`]; events and inbox chips of the account use it.
+    /// Index into [`ACCOUNT_PALETTE`]; events of the account use it.
     pub color_index: usize,
 }
 
 impl Account {
-    /// Mail is shown for the account only when the user turned it on and Google granted it.
-    pub fn mail_active(&self) -> bool {
-        self.mail_enabled && self.grants.gmail_modify && self.state == AccountState::Connected
-    }
-
     pub fn calendar_active(&self) -> bool {
         self.calendar_enabled
             && self.grants.calendar_ready()
@@ -146,18 +121,6 @@ pub fn initials(text: &str) -> String {
     letters.into_iter().flat_map(char::to_uppercase).collect()
 }
 
-/// Mail identifier: `gmail:<account_id>:<message_id>`.
-pub fn mail_message_key(account_id: &str, message_id: &str) -> String {
-    format!("gmail:{account_id}:{message_id}")
-}
-
-/// Inverse of [`mail_message_key`]: `(account_id, message_id)`. Neither part contains `:`.
-pub fn parse_mail_message_key(key: &str) -> Option<(&str, &str)> {
-    let (account_id, message_id) = key.strip_prefix("gmail:")?.split_once(':')?;
-
-    (!account_id.is_empty() && !message_id.is_empty()).then_some((account_id, message_id))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -171,24 +134,10 @@ mod tests {
             grants: Grants {
                 calendar_list: true,
                 calendar_events: true,
-                gmail_modify: false,
             },
             calendar_enabled: true,
-            mail_enabled: true,
             color_index,
         }
-    }
-
-    #[test]
-    fn mail_stays_inactive_until_google_granted_the_gmail_scope() {
-        let mut account = account("a", 0);
-        assert!(!account.mail_active());
-
-        account.grants.gmail_modify = true;
-        assert!(account.mail_active());
-
-        account.state = AccountState::NeedsReconnect;
-        assert!(!account.mail_active());
     }
 
     #[test]
@@ -196,16 +145,6 @@ mod tests {
         let accounts = [account("a", 0), account("b", 2)];
 
         assert_eq!(next_color_index(&accounts), 1);
-    }
-
-    #[test]
-    fn mail_keys_round_trip_and_reject_anything_else() {
-        let key = mail_message_key("1234", "18c0ffee");
-
-        assert_eq!(parse_mail_message_key(&key), Some(("1234", "18c0ffee")));
-        for bad in ["", "gmail:", "gmail:a", "gmail::m", "gmail:a:", "other:a:m"] {
-            assert_eq!(parse_mail_message_key(bad), None, "{bad}");
-        }
     }
 
     #[test]

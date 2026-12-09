@@ -4,6 +4,21 @@ use super::*;
 use crate::theme::RADIUS_MD;
 use crate::widgets::icon;
 
+/// Reports the bounds of the element that holds it, for a menu that opens beside it.
+fn report_bounds(cell: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>) -> impl IntoElement {
+    canvas(
+        move |bounds, window, _| {
+            if cell.get() != Some(bounds) {
+                cell.set(Some(bounds));
+                window.refresh();
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .size_full()
+}
+
 /// Height of one date row of the mini month.
 const MINI_ROW: f32 = 28.0;
 /// The today chip of the mini month.
@@ -103,6 +118,8 @@ impl Shell {
             .child(
                 crate::widgets::nav_button("calendar-help", "icons/ellipsis.svg", 15.0)
                     .debug_selector(|| "calendar-help".into())
+                    .relative()
+                    .child(report_bounds(self.help_anchor.clone()))
                     .when(self.help_menu_open, |button| button.bg(rgb(palette.hover)))
                     .on_click(context.listener(|app, _, _, context| {
                         app.help_menu_open = !app.help_menu_open;

@@ -306,11 +306,11 @@ impl Shell {
                         block.shadow(crate::widgets::raised_shadow())
                     })
                     .bg(rgb(if draft {
-                        crate::theme::event_fill_draft(event.color)
+                        crate::theme::event_fill_draft(self.event_color(&event))
                     } else if selected || multi {
-                        crate::theme::event_fill_selected(event.color)
+                        crate::theme::event_fill_selected(self.event_color(&event))
                     } else {
-                        event_fill(event.color)
+                        event_fill(self.event_color(&event))
                     }))
                     .cursor_pointer()
                     .when(saving, |element| element.opacity(0.6))
@@ -387,7 +387,9 @@ impl Shell {
                             .top_0()
                             .bottom_0()
                             .w(px(3.0))
-                            .when(!draft, |bar| bar.bg(rgb(crate::theme::tone(event.color)))),
+                            .when(!draft, |bar| {
+                                bar.bg(rgb(crate::theme::tone(self.event_color(&event))))
+                            }),
                     )
                     // Text is pinned to the top of the block and clipped at the bottom; a
                     // 30-minute event keeps title and time on one line.
@@ -449,7 +451,7 @@ impl Shell {
                         .rounded(px(RADIUS_SM))
                         .border_1()
                         .border_dashed()
-                        .border_color(rgb(crate::theme::tone(origin.color))),
+                        .border_color(rgb(crate::theme::tone(self.event_color(origin)))),
                 );
             }
             let (tooltip_left, tooltip_top) = super::selection::clamp_tooltip(
@@ -729,7 +731,7 @@ impl Shell {
                                             .overflow_hidden()
                                             .whitespace_nowrap()
                                             .rounded(px(RADIUS_XS + 1.0))
-                                            .bg(rgb(event_fill(event.color)))
+                                            .bg(rgb(event_fill(self.event_color(&event))))
                                             .text_size(px(11.5))
                                             .cursor_pointer()
                                             .text_color(rgb(palette.foreground))
@@ -740,7 +742,9 @@ impl Shell {
                                                     .top_0()
                                                     .bottom_0()
                                                     .w(px(3.0))
-                                                    .bg(rgb(crate::theme::tone(event.color))),
+                                                    .bg(rgb(crate::theme::tone(
+                                                        self.event_color(&event),
+                                                    ))),
                                             )
                                             .child(
                                                 div()

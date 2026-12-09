@@ -28,11 +28,56 @@ fn calendar_line(account: &AccountView) -> String {
     )
 }
 
-/// The head card of an account or Google page: a round tile in `color`, the title, a muted line and
-/// a status on the right.
-fn head_card(color: u32, letter: String, title: String, detail: String, status: Div) -> Div {
+/// The format of an account photo for gpui's decoder.
+fn photo_format(format: brief_google::ImageFormat) -> gpui::ImageFormat {
+    match format {
+        brief_google::ImageFormat::Png => gpui::ImageFormat::Png,
+        brief_google::ImageFormat::Jpeg => gpui::ImageFormat::Jpeg,
+        brief_google::ImageFormat::Gif => gpui::ImageFormat::Gif,
+        brief_google::ImageFormat::Webp => gpui::ImageFormat::Webp,
+    }
+}
+
+impl Shell {
+    /// Keeps one decoded `Image` per account photo: rebuilt only when the snapshot carries other
+    /// bytes (a new allocation), dropped when the account or its photo is gone.
+    pub(super) fn refresh_account_photos(&mut self) {
+        let mut photos = std::collections::HashMap::new();
+        for account in &self.snapshot.accounts {
+            let Some(avatar) = self.snapshot.account_avatar(&account.account_id) else {
+                continue;
+            };
+            let kept = self
+                .account_photos
+                .remove(&account.account_id)
+                .filter(|(bytes, _)| Arc::ptr_eq(bytes, &avatar.bytes));
+            let entry = kept.unwrap_or_else(|| {
+                (
+                    avatar.bytes.clone(),
+                    Arc::new(gpui::Image::from_bytes(
+                        photo_format(avatar.format),
+                        avatar.bytes.to_vec(),
+                    )),
+                )
+            });
+            photos.insert(account.account_id.clone(), entry);
+        }
+        self.account_photos = photos;
+    }
+}
+
+/// The head card of an account or Google page: a round tile in `color` holding the account's photo
+/// or else the initial, the title, a muted line and a status on the right.
+fn head_card(
+    color: u32,
+    letter: String,
+    photo: Option<Arc<gpui::Image>>,
+    title: String,
+    detail: String,
+    status: Div,
+) -> Div {
     card()
-        .mb(px(20.0))
+        .mb(px(16.0))
         .p(px(14.0))
         .flex()
         .items_center()
@@ -50,9 +95,27 @@ fn head_card(color: u32, letter: String, title: String, detail: String, status: 
                     p().background,
                     0.35,
                 )))
+                .overflow_hidden()
                 .text_size(px(15.0))
                 .font_weight(FontWeight::MEDIUM)
-                .child(letter),
+                .map(|tile| match photo {
+                    // A picture that does not decode shows the initial, as no photo does.
+                    Some(photo) => {
+                        let initial = letter.clone();
+                        tile.child(
+                            img(photo)
+                                .id("account-photo")
+                                .debug_selector(|| "account-photo".into())
+                                .size_full()
+                                .rounded_full()
+                                .object_fit(ObjectFit::Cover)
+                                .with_fallback(move || {
+                                    div().child(initial.clone()).into_any_element()
+                                }),
+                        )
+                    }
+                    None => tile.child(letter),
+                }),
         )
         .child(
             div()
@@ -75,6 +138,12 @@ fn head_card(color: u32, letter: String, title: String, detail: String, status: 
         .child(status)
 }
 
+/// The notices of a Settings page, in one place at the bottom of the page and never between
+/// its groups: banners and quiet notes 8 px apart.
+pub(super) fn notices_block(notices: Vec<AnyElement>) -> Div {
+    div().flex().flex_col().gap(px(8.0)).children(notices)
+}
+
 /// A bold lead followed by plain text, for banners.
 fn lead_and_text(lead: &str, text: impl Into<SharedString>) -> Div {
     div()
@@ -94,7 +163,7 @@ impl Shell {
     fn sign_in_status(&self, context: &mut Context<Self>) -> Option<Div> {
         if self.sign_in == SignInState::Waiting {
             return Some(
-                div().mb(px(20.0)).child(banner_with(
+                div().child(banner_with(
                     Tone::Accent,
                     "icons/info.svg",
                     div()
@@ -116,7 +185,7 @@ impl Shell {
             );
         }
         self.sign_in_message()
-            .map(|message| div().mb(px(20.0)).child(muted_text(message)))
+            .map(|message| div().child(muted_text(message)))
     }
 
     /// Signs one account in again (its browser consent, same account only) and shows the wait.
@@ -140,32 +209,41 @@ impl Shell {
             },
         ));
 
-        content
-            .when_some(self.sign_in_status(context), |element, status| {
-                element.child(status)
-            })
-            .when(!configured, |element| {
-                element.child(
-                    div().mb(px(20.0)).child(banner_with(
-                        Tone::Warning,
-                        "icons/key-round.svg",
-                        div()
-                            .flex()
-                            .items_center()
-                            .w_full()
-                            .gap(px(12.0))
-                            .child(div().flex_1().min_w_0().child(
-                                "Add your Google OAuth client first. Open Google access to paste the client ID and secret.",
-                            ))
-                            .child(
-                                small_outline_button("open-google-access", "Google access")
-                                    .on_click(context.listener(|app, _, window, context| {
-                                        app.select_settings_section("google", window, context)
-                                    })),
+        let mut notices: Vec<AnyElement> = Vec::new();
+        notices.extend(
+            self.sign_in_status(context)
+                .map(IntoElement::into_any_element),
+        );
+        if !configured {
+            notices.push(
+                banner_with(
+                    Tone::Warning,
+                    "icons/key-round.svg",
+                    div()
+                        .flex()
+                        .items_center()
+                        .w_full()
+                        .gap(px(12.0))
+                        .child(div().flex_1().min_w_0().child(
+                            "Add your Google OAuth client first. Open Google access to paste the client ID and secret.",
+                        ))
+                        .child(
+                            small_outline_button("open-google-access", "Google access").on_click(
+                                context.listener(|app, _, window, context| {
+                                    app.select_settings_section("google", window, context)
+                                }),
                             ),
-                    )),
+                        ),
                 )
-            })
+                .into_any_element(),
+            );
+        }
+        if let Some(error) = self.store_error.clone() {
+            notices
+                .push(banner(Tone::Danger, "icons/triangle-alert.svg", error).into_any_element());
+        }
+
+        content
             .child(setting_group(
                 "Add an account",
                 None,
@@ -178,8 +256,8 @@ impl Shell {
                     },
                 )],
             ))
-            .when_some(self.store_error.clone(), |element, error| {
-                element.child(banner(Tone::Danger, "icons/triangle-alert.svg", error))
+            .when(!notices.is_empty(), |element| {
+                element.child(notices_block(notices))
             })
     }
 
@@ -258,52 +336,67 @@ impl Shell {
             .find(|letter| letter.is_alphanumeric())
             .map_or('?', |letter| letter.to_ascii_uppercase());
 
-        content
-            .when_some(self.sign_in_status(context), |element, status| {
-                element.child(status)
-            })
-            .when(reconnect, |element| {
-                let lead = if account.permissions.is_none() {
-                    "Needs sign-in."
-                } else {
-                    "Last refresh failed."
-                };
-                let reason = account.error.clone().unwrap_or_else(|| {
-                    "Google ended this sign-in.".to_owned()
-                });
-                element.child(
-                    div().mb(px(20.0)).child(banner_with(
-                        Tone::Danger,
-                        "icons/triangle-alert.svg",
-                        div()
-                            .flex()
-                            .items_center()
-                            .w_full()
-                            .gap(px(12.0))
-                            .child(div().flex_1().min_w_0().child(lead_and_text(
-                                lead,
-                                format!(
-                                    "{reason} Saved events stay on this PC. Sign in again to resume syncing."
+        // Live feedback for an action (the sign-in wait, the reconnect banner) stays next to the
+        // Access group that starts it; static notes go to the bottom of the page.
+        let mut live: Vec<AnyElement> = Vec::new();
+        let mut notices: Vec<AnyElement> = Vec::new();
+        live.extend(
+            self.sign_in_status(context)
+                .map(IntoElement::into_any_element),
+        );
+        if reconnect {
+            let lead = if account.permissions.is_none() {
+                "Needs sign-in."
+            } else {
+                "Last refresh failed."
+            };
+            let reason = account
+                .error
+                .clone()
+                .unwrap_or_else(|| "Google ended this sign-in.".to_owned());
+            live.push(
+                banner_with(
+                    Tone::Danger,
+                    "icons/triangle-alert.svg",
+                    div()
+                        .flex()
+                        .items_center()
+                        .w_full()
+                        .gap(px(12.0))
+                        .child(div().flex_1().min_w_0().child(lead_and_text(
+                            lead,
+                            format!(
+                                "{reason} Saved events stay on this PC. Sign in again to resume syncing."
+                            ),
+                        )))
+                        .when(configured && !waiting, |element| {
+                            element.child(
+                                small_primary_button("reconnect-banner", "Reconnect").on_click(
+                                    context.listener({
+                                        let account_id = account.account_id.clone();
+                                        move |app, _, _, context| {
+                                            app.reconnect_account(&account_id, context)
+                                        }
+                                    }),
                                 ),
-                            )))
-                            .when(configured && !waiting, |element| {
-                                element.child(
-                                    small_primary_button("reconnect-banner", "Reconnect").on_click(
-                                        context.listener({
-                                            let account_id = account.account_id.clone();
-                                            move |app, _, _, context| {
-                                                app.reconnect_account(&account_id, context)
-                                            }
-                                        }),
-                                    ),
-                                )
-                            }),
-                    )),
+                            )
+                        }),
                 )
-            })
+                .into_any_element(),
+            );
+        }
+        if let Some(error) = self.store_error.clone() {
+            notices
+                .push(banner(Tone::Danger, "icons/triangle-alert.svg", error).into_any_element());
+        }
+
+        content
             .child(head_card(
                 account.color(),
                 letter.to_string(),
+                self.account_photos
+                    .get(&account.account_id)
+                    .map(|(_, photo)| photo.clone()),
                 account.email.clone(),
                 detail,
                 status,
@@ -348,6 +441,15 @@ impl Shell {
                     ),
                 ],
             ))
+            .when(!live.is_empty(), |element| {
+                element.child(
+                    div()
+                        .id("account-live-notices")
+                        .debug_selector(|| "account-live-notices".into())
+                        .mb(px(16.0))
+                        .child(notices_block(live)),
+                )
+            })
             .child(setting_card([setting_row(
                 "Remove account",
                 "Signs out and deletes the local cache and the saved sign-in for this account. Your data stays in Google.",
@@ -361,12 +463,14 @@ impl Shell {
                     context.notify();
                 })),
             )]))
-            .when_some(self.store_error.clone(), |element, error| {
-                element.child(div().mt_3().child(banner(
-                    Tone::Danger,
-                    "icons/triangle-alert.svg",
-                    error,
-                )))
+            .when(!notices.is_empty(), |element| {
+                element.child(
+                    div()
+                        .id("account-notes")
+                        .debug_selector(|| "account-notes".into())
+                        .mt(px(16.0))
+                        .child(notices_block(notices)),
+                )
             })
     }
 
@@ -524,32 +628,6 @@ impl Shell {
         );
         let rows = self.client_field_rows(260.0, context);
 
-        let first_without_mail = self
-            .snapshot
-            .accounts
-            .iter()
-            .find(|account| !account.mail_active() && !account.needs_reconnect())
-            .map(|account| account.account_id.clone());
-        let mail_on = !self.snapshot.accounts.is_empty()
-            && self
-                .snapshot
-                .accounts
-                .iter()
-                .all(|account| account.mail_active());
-        let mail_control = match first_without_mail {
-            Some(account_id) => {
-                let turn_on = small_outline_button("turn-on-mail", "Turn on Mail");
-                match sign_in_blocked(waiting, configured || self.demo) {
-                    None => turn_on
-                        .on_click(context.listener(move |app, _, window, context| {
-                            app.open_mail_consent(account_id.clone(), window, context)
-                        }))
-                        .into_any_element(),
-                    Some(reason) => disabled_because(turn_on, reason).into_any_element(),
-                }
-            }
-            None => muted_text(if mail_on { "On" } else { "Off" }).into_any_element(),
-        };
         let client_actions = div()
             .flex()
             .items_center()
@@ -591,78 +669,86 @@ impl Shell {
         let mut client_rows = rows;
         client_rows.push(client_actions);
 
-        content
-            .when(needs_reconnect && configured && !waiting, |element| {
-                element.child(
-                    div().mb(px(20.0)).child(banner_with(
-                        Tone::Danger,
-                        "icons/triangle-alert.svg",
-                        div()
-                            .flex()
-                            .items_center()
-                            .w_full()
-                            .gap(px(12.0))
-                            .child(div().flex_1().min_w_0().child(lead_and_text(
-                                "Google rejected the saved sign-in.",
-                                "Sign in again to keep Calendar and Mail syncing.",
-                            )))
-                            .child(
-                                small_primary_button("reconnect-google", "Reconnect Google")
-                                    .on_click(context.listener(move |app, _, _, context| {
-                                        if let Some(account_id) = &reconnect_id {
-                                            app.reconnect_account(account_id, context);
-                                        }
-                                    })),
+        // Every notice of the page sits together under the last group.
+        let mut notices: Vec<AnyElement> = Vec::new();
+        if needs_reconnect && configured && !waiting {
+            notices.push(
+                banner_with(
+                    Tone::Danger,
+                    "icons/triangle-alert.svg",
+                    div()
+                        .flex()
+                        .items_center()
+                        .w_full()
+                        .gap(px(12.0))
+                        .child(div().flex_1().min_w_0().child(lead_and_text(
+                            "Google rejected the saved sign-in.",
+                            "Sign in again to keep Calendar syncing.",
+                        )))
+                        .child(
+                            small_primary_button("reconnect-google", "Reconnect Google").on_click(
+                                context.listener(move |app, _, _, context| {
+                                    if let Some(account_id) = &reconnect_id {
+                                        app.reconnect_account(account_id, context);
+                                    }
+                                }),
                             ),
-                    )),
+                        ),
                 )
-            })
-            .when(!configured, |element| {
-                element.child(div().mb(px(20.0)).child(banner(
+                .into_any_element(),
+            );
+        }
+        if !configured {
+            notices.push(
+                banner(
                     Tone::Info,
                     "icons/lock.svg",
                     "First time? Brief signs in with a Google OAuth client you create. There is no Brief server.",
-                )))
-            })
-            .child(setting_group(
-                "OAuth client",
-                Some("Set your client to In production so Google does not end your sign-in after 7 days.".into()),
-                client_rows,
-            ))
-            .when(!typed_id.trim().is_empty() && !id_valid, |element| {
-                element.child(div().mb(px(20.0)).child(banner(
+                )
+                .into_any_element(),
+            );
+        }
+        if !typed_id.trim().is_empty() && !id_valid {
+            notices.push(
+                banner(
                     Tone::Danger,
                     "icons/triangle-alert.svg",
                     "The client ID ends in .apps.googleusercontent.com.",
-                )))
-            })
-            .when_some(form.status.clone(), |element, status| {
-                element.child(div().mb(px(20.0)).child(match status {
+                )
+                .into_any_element(),
+            );
+        }
+        if let Some(status) = form.status.clone() {
+            notices.push(
+                match status {
                     Ok(message) => banner(Tone::Accent, "icons/check.svg", message),
                     Err(message) => banner(Tone::Danger, "icons/triangle-alert.svg", message),
-                }))
-            })
-            .child(setting_group(
-                "Modules",
-                None,
-                [
-                    setting_row(
-                        "Google Calendar",
-                        "Events and calendars",
-                        muted_text(if configured && !self.snapshot.accounts.is_empty() {
-                            "Connected"
-                        } else {
-                            "Not connected"
-                        }),
-                    ),
-                    setting_row("Gmail", "Read and organize Gmail", mail_control),
-                ],
-            ))
-            .child(crate::widgets::settings_alert(
+                }
+                .into_any_element(),
+            );
+        }
+        notices.push(
+            crate::widgets::settings_alert(
+                "client-publish-alert",
+                "Publishing status",
+                "Set your client to In production so Google does not end your sign-in after 7 days.",
+            )
+            .mb_0()
+            .into_any_element(),
+        );
+        notices.push(
+            crate::widgets::settings_alert(
                 "client-change-alert",
                 "Changing the client ID",
                 "Changing to a different client ID signs every account out, because refresh tokens belong to one client. Saved calendar data stays; accounts show Reconnect.",
-            ))
+            )
+            .mb_0()
+            .into_any_element(),
+        );
+
+        content
+            .child(setting_group("OAuth client", None, client_rows))
+            .child(notices_block(notices))
     }
 
     /// The Google setup guide: six steps, the publishing step highlighted.
@@ -758,7 +844,7 @@ impl Shell {
                     .child(step(
                         "2",
                         "Turn on the APIs",
-                        "Enable the Google Calendar API. Enable the Gmail API too if you will use Mail.",
+                        "Enable the Google Calendar API.",
                         false,
                         None,
                     ))
@@ -799,7 +885,7 @@ impl Shell {
     }
 }
 
-/// Why a sign-in or Gmail-access button is off: a browser sign-in is already open, or the build
+/// Why a sign-in button is off: a browser sign-in is already open, or the build
 /// has no Google OAuth client yet.
 pub(super) fn sign_in_blocked(waiting: bool, configured: bool) -> Option<&'static str> {
     if waiting {

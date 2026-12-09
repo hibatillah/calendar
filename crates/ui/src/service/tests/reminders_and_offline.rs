@@ -118,7 +118,6 @@ pub(super) fn snapshot_of(store: &Store, vault: &TestVault) -> Snapshot {
         store,
         &vault.0,
         &HashMap::new(),
-        &HashMap::new(),
         &CalendarPreferences::default(),
         true,
         Utc::now(),

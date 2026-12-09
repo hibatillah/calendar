@@ -4,6 +4,8 @@ use std::path::PathBuf;
 const MINUTES_PER_DAY: u32 = 24 * 60;
 
 /// Settings kept in `preferences.json` inside the data directory. A missing or corrupt file gives the defaults.
+/// Fields that older versions wrote and no longer exist (the Mail options) are ignored on load and
+/// never written again.
 #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Preferences {
@@ -15,17 +17,8 @@ pub struct Preferences {
     pub clock: ClockFormat,
     /// Toasts for event reminders; the tray reads this.
     pub reminders: bool,
-    /// Toasts for new Inbox mail; the tray reads this.
-    pub mail_toasts: bool,
     pub start_with_windows: bool,
     pub close_to_tray: bool,
-    pub mail_density: MailDensity,
-    pub mail_layout: MailLayout,
-    pub mark_read_on_open: bool,
-    /// Which app shows when the window opens.
-    pub open_on_start: OpenOnStart,
-    /// The app shown when the window was last closed or switched.
-    pub last_module: StartModule,
     #[serde(skip)]
     path: Option<PathBuf>,
 }
@@ -39,14 +32,8 @@ impl Default for Preferences {
             theme: ThemeChoice::System,
             clock: ClockFormat::default(),
             reminders: true,
-            mail_toasts: true,
             start_with_windows: false,
             close_to_tray: true,
-            mail_density: MailDensity::Compact,
-            mail_layout: MailLayout::Focused,
-            mark_read_on_open: true,
-            open_on_start: OpenOnStart::LastUsed,
-            last_module: StartModule::Calendar,
             path: None,
         }
     }
@@ -124,39 +111,6 @@ impl ClockFormat {
             suffix,
         )
     }
-}
-
-/// Row height of the mail list.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum MailDensity {
-    #[default]
-    Compact,
-    Comfortable,
-}
-
-/// The app a new window starts in.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum OpenOnStart {
-    #[default]
-    LastUsed,
-    Calendar,
-    Mail,
-}
-
-/// One of the two apps, as remembered between runs.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum StartModule {
-    #[default]
-    Calendar,
-    Mail,
-}
-
-/// Where an open message appears: replacing the list, or beside it in a third pane.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum MailLayout {
-    #[default]
-    Focused,
-    ThreePane,
 }
 
 /// One weekday's working hours as minutes after local midnight; `end_minute` is on the same day.
@@ -347,6 +301,25 @@ mod tests {
         std::fs::write(&path, r#"{"sunday_first":true,"old_option":1}"#).unwrap();
         let loaded = Preferences::load(Some(path.clone()));
         assert!(loaded.sunday_first && loaded.tray_all_day);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn an_old_file_with_mail_fields_loads_and_saves_without_them() {
+        let path = temporary_path("preferences.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            r#"{"sunday_first":true,"mail_toasts":false,"mail_density":"Comfortable","mail_layout":"ThreePane","mark_read_on_open":false,"open_on_start":"Mail","last_module":"Mail"}"#,
+        )
+        .unwrap();
+        let loaded = Preferences::load(Some(path.clone()));
+        assert!(loaded.sunday_first);
+        loaded.save();
+        let written = std::fs::read_to_string(&path).unwrap();
+        for old in ["mail", "open_on_start", "last_module", "mark_read"] {
+            assert!(!written.contains(old), "{old} was written again: {written}");
+        }
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 

@@ -1,4 +1,4 @@
-//! The tray's one background thread: polls Calendar and Gmail while the window is closed,
+//! The tray's one background thread: polls Calendar while the window is closed,
 //! refreshes what the menu shows and fires event-reminder toasts at their time.
 //!
 //! It blocks on a channel with a timeout equal to the time until the next poll or the next
@@ -12,9 +12,9 @@ use crate::{
     preferences::TrayPreferences,
     reminders::{ShownReminders, due_reminders, next_reminder_at, remindable_events},
     summary::{Summary, summarize},
-    toast::{self, NewMessage},
+    toast,
 };
-use brief_google::{Google, gmail_granted};
+use brief_google::Google;
 use brief_platform::{
     instance::{self, UI_INSTANCE},
     paths::data_directory,
@@ -103,7 +103,7 @@ pub fn run(messages: &mpsc::Receiver<Message>, summary: &SharedSummary, main_thr
             if should_poll(instance::is_running(UI_INSTANCE), syncer.is_some())
                 && let Some(syncer) = syncer.as_mut()
             {
-                poll(syncer, &mut store, &vault, &preferences);
+                poll(syncer, &mut store, &vault);
             }
             last_poll = Some(Instant::now());
         }
@@ -176,8 +176,8 @@ fn stopped(summary: &SharedSummary, main_thread: u32, reason: &str) {
     let _ = unsafe { PostThreadMessageW(main_thread, WM_APP, WPARAM(0), LPARAM(0)) };
 }
 
-/// Calendar, then Gmail, then the toasts for new Inbox mail.
-fn poll(syncer: &mut Syncer, store: &mut Store, vault: &Vault, preferences: &TrayPreferences) {
+/// One Calendar sync of every account.
+fn poll(syncer: &mut Syncer, store: &mut Store, vault: &Vault) {
     let token = |account_id: &str| {
         vault
             .load(account_id)
@@ -187,54 +187,6 @@ fn poll(syncer: &mut Syncer, store: &mut Store, vault: &Vault, preferences: &Tra
     };
     if let Err(error) = syncer.sync_all(store, Utc::now(), token) {
         tracing::warn!(action = "tray_sync_failed", %error);
-    }
-
-    let granted = |account_id: &str| {
-        vault
-            .load(account_id)
-            .ok()
-            .flatten()
-            .is_some_and(|secret| gmail_granted(&secret.scope))
-    };
-    match syncer.sync_mail_all(store, Utc::now(), granted, token) {
-        Ok(outcomes) => {
-            let mut arrivals: Vec<(DateTime<Utc>, NewMessage)> = outcomes
-                .into_iter()
-                .filter_map(|outcome| outcome.result.ok())
-                .flat_map(|report| report.new_inbox)
-                .map(|message| {
-                    let from = if message.from_name.trim().is_empty() {
-                        message.from_address
-                    } else {
-                        message.from_name
-                    };
-                    (
-                        message.received_at,
-                        NewMessage {
-                            message_key: message.message_key,
-                            from,
-                            subject: message.subject,
-                        },
-                    )
-                })
-                .collect();
-            arrivals.sort_by_key(|(received_at, _)| std::cmp::Reverse(*received_at));
-            let arrivals: Vec<NewMessage> =
-                arrivals.into_iter().map(|(_, message)| message).collect();
-            if !arrivals.is_empty() {
-                tracing::info!(
-                    action = "new_mail_arrived",
-                    count = arrivals.len(),
-                    toasts = preferences.mail_toasts
-                );
-            }
-            if preferences.mail_toasts {
-                for content in toast::mail_toasts(&arrivals) {
-                    toast::show(&content, launch_ui);
-                }
-            }
-        }
-        Err(error) => tracing::warn!(action = "tray_mail_sync_failed", %error),
     }
 }
 

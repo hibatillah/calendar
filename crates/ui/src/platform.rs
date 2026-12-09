@@ -5,7 +5,7 @@ pub fn backdrop() -> WindowBackgroundAppearance {
 }
 
 /// Whether a launch argument may be handed to a UI process that already runs. Only what the tray
-/// and a toast click send: the window itself, Settings (a page name), Mail and one message.
+/// sends: the window itself, Settings (a page name) and New event.
 pub fn forwardable(argument: &str) -> bool {
     let plain = |text: &str| {
         !text.is_empty()
@@ -14,15 +14,13 @@ pub fn forwardable(argument: &str) -> bool {
                 .any(|character| character.is_whitespace() || character.is_control())
     };
     match argument {
-        "--mail" | "--settings" | "--agenda" | "--new-event" | "--new-message" => true,
-        other => {
-            other.strip_prefix("--settings=").is_some_and(|page| {
-                plain(page)
-                    && page
-                        .chars()
-                        .all(|c| c.is_alphanumeric() || matches!(c, '-' | ':' | '_'))
-            }) || other.strip_prefix("--mail-message=").is_some_and(plain)
-        }
+        "--settings" | "--agenda" | "--new-event" => true,
+        other => other.strip_prefix("--settings=").is_some_and(|page| {
+            plain(page)
+                && page
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || matches!(c, '-' | ':' | '_'))
+        }),
     }
 }
 
@@ -680,14 +678,11 @@ mod tests {
     #[test]
     fn only_requests_the_tray_itself_sends_are_forwarded() {
         for accepted in [
-            "--mail",
             "--settings",
             "--agenda",
             "--new-event",
-            "--new-message",
             "--settings=google",
             "--settings=account:abc-1",
-            "--mail-message=gmail:account:abc",
         ] {
             assert!(forwardable(accepted), "{accepted}");
         }
@@ -696,8 +691,9 @@ mod tests {
             "--demo",
             "--first-run",
             "--new-event=x",
-            "--mail-message=",
-            "--mail-message=a b",
+            "--mail",
+            "--new-message",
+            "--mail-message=gmail:account:abc",
             "--settings=../x",
             "--settings=a\nb",
             r"C:\evil.exe",

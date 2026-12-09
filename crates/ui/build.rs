@@ -29,7 +29,7 @@ BEGIN
     BLOCK "040904B0"
     BEGIN
       VALUE "ProductName", "Brief"
-      VALUE "FileDescription", "Brief - Calendar and Mail"
+      VALUE "FileDescription", "Brief - Calendar"
       VALUE "OriginalFilename", "brief-ui.exe"
       VALUE "InternalName", "brief-ui"
       VALUE "ProductVersion", "{version}"

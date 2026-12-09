@@ -54,16 +54,11 @@ impl Shell {
             .as_ref()
             .filter(|editor| editor.create && editor.in_flight.is_none())
             .map(|editor| &editor.base);
-        if self.writes.is_empty()
-            && preview.is_none()
-            && draft.is_none()
-            && self.pending_calendar_colors.is_empty()
-        {
+        if self.writes.is_empty() && preview.is_none() && draft.is_none() {
             return Cow::Borrowed(&self.snapshot.events);
         }
 
         let mut events = self.snapshot.events.clone();
-        self.recolor_for_pending(&mut events);
         for write in &self.writes {
             events.retain(|event| event.event_id != write.event_key);
             events.extend(write.placement.clone());

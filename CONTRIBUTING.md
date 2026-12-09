@@ -93,7 +93,7 @@ Run commands from the repository root. State goes into ignored `.local/`; logs g
 
 The UI bundles Geist and Geist Mono (static Latin subsets in `assets/fonts/`, SIL Open Font License; `OFL.txt` ships in the portable ZIP and the MSI under `third-party-licenses`). Regenerate the subsets with `uv run scripts/subset-fonts.py <geist package dir>` (get the `geist` package with `bun add geist` in a scratch directory outside the repository). Fonts are registered in `crates/ui/src/fonts.rs` before the first window opens; use `fonts::SANS` and `fonts::MONO` only.
 
-The logo masters are the SVGs in `assets/brand/`. After editing one, run `uv run scripts/build-brand-assets.py` and commit the generated `brief.ico`, `tray-dark-taskbar.ico`, `tray-light-taskbar.ico` and the installer images (`installer/windows/banner.bmp`, `dialog.bmp`). `crates/ui/build.rs` and `crates/tray/build.rs` embed the icons in `brief-ui.exe` and `brief.exe` (the tray picks the glyph for the Windows light or dark taskbar).
+The logo (a calendar tile with a red "Tue" and a white "6") has one master, `assets/brand/mark.svg`. After editing it, run `uv run scripts/build-brand-assets.py` and commit the generated `brief.ico` (full-bleed mark at 16-256 px: the script crops the viewBox to the tile, and the frames up to 48 px come from a tuned copy with a larger "Tue" and per-size stroke weights) and the installer images (`installer/windows/banner.bmp`, `dialog.bmp`). `crates/ui/build.rs` and `crates/tray/build.rs` embed `brief.ico` in `brief-ui.exe` and `brief.exe`; the tray uses the same icon resource.
 
 ## Checks
 

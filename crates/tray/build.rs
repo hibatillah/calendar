@@ -1,5 +1,4 @@
-//! Embeds the Brief app icon (id 1) and the two tray glyphs (ids 2 and 3, for a dark and a light
-//! taskbar) plus version info into `brief.exe`.
+//! Embeds the Brief app icon (id 1, also the tray icon) plus version info into `brief.exe`.
 
 #[cfg(windows)]
 fn main() {
@@ -7,14 +6,9 @@ fn main() {
 
     let manifest_directory = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let brand_directory = manifest_directory.join("../../assets/brand");
-    let icon_path = |name: &str| {
-        let path = brand_directory.join(name);
-        println!("cargo:rerun-if-changed={}", path.display());
-        path.display().to_string().replace('\\', "/")
-    };
-    let icon = icon_path("brief.ico");
-    let tray_dark = icon_path("tray-dark-taskbar.ico");
-    let tray_light = icon_path("tray-light-taskbar.ico");
+    let icon_file = brand_directory.join("brief.ico");
+    println!("cargo:rerun-if-changed={}", icon_file.display());
+    let icon = icon_file.display().to_string().replace('\\', "/");
     println!("cargo:rerun-if-changed=build.rs");
 
     let version = env::var("CARGO_PKG_VERSION").unwrap();
@@ -24,8 +18,6 @@ fn main() {
     let numbers = [(); 4].map(|()| parts.next().unwrap_or(0));
     let resource = format!(
         r#"1 ICON "{icon}"
-2 ICON "{tray_dark}"
-3 ICON "{tray_light}"
 1 VERSIONINFO
 FILEVERSION {a},{b},{c},{d}
 PRODUCTVERSION {a},{b},{c},{d}
@@ -51,8 +43,6 @@ BEGIN
 END
 "#,
         icon = icon,
-        tray_dark = tray_dark,
-        tray_light = tray_light,
         a = numbers[0],
         b = numbers[1],
         c = numbers[2],

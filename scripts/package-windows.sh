@@ -15,7 +15,8 @@ fi
 cargo_command build --locked --release -p brief-ui -p brief-tray
 
 mkdir -p "$package_directory/third-party-licenses"
-cp -- target/release/brief-ui.exe target/release/brief.exe "$package_directory/"
+release_directory="${CARGO_TARGET_DIR:-target}/release"
+cp -- "$release_directory/brief-ui.exe" "$release_directory/brief.exe" "$package_directory/"
 cp -- installer/windows/Run-Brief.cmd assets/brand/brief.ico LICENSE README.md docs/google.md "$package_directory/"
 cp -- assets/fonts/OFL.txt "$package_directory/third-party-licenses/"
 

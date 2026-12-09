@@ -12,3 +12,5 @@ Also `brief_google::Calendar` (literal in `app/writes.rs`): per-calendar data (d
 **Why:** the desktop-engineer owns those files and the sync-engineer was told not to edit them; a new field breaks `brief-ui` compilation and with it every service test.
 
 **How to apply:** put new view data on `Snapshot` (always built with `..Default`), boxed in `Snapshot::extras` because a bigger `Snapshot` trips `clippy::large_enum_variant` on `Update`. Add new request types and new `Handle` methods instead of new `Change` variants. Unused API for a later UI step needs `#[allow(dead_code, reason = ...)]` (bin crate, `-D warnings`). See [[tooling-gotchas]].
+
+Update 2026-12-08: `GoogleEvent` gained `details: EventDetails` (5 fixtures got `details: Default::default()` by `sed` on line ranges: `sync/src/sync/tests.rs`, tray `reminders.rs`/`summary.rs`, two service test helpers). `service::QueuedWrite` became an enum (`Edit { request, extras }`, `Move`); the test literals in `service/tests/{reminders_and_offline,upcoming}.rs` were updated.

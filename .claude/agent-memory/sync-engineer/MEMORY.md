@@ -2,3 +2,4 @@
 - [UI struct literals](feedback_ui_struct_literals.md) — types the UI builds by literal: add data to Snapshot::extras, not to views, Calendar, Permissions or Change; tray edits are scoped
 - [Upcoming events list](project_upcoming_events.md) — on-demand 5-year read of one calendar, own tables, dirty-on-write, test pitfalls
 - [SQLCipher](project_sqlcipher_blocker.md) — builds on this host now (2026-12-07); workspace test run covers the encrypted path
+- [Event fields design](project_event_fields.md) — guests/repeat/Meet/move API: masters never cached, move is its own write, what is unverified
